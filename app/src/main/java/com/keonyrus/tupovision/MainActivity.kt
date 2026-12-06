@@ -106,6 +106,7 @@ class MainActivity : ComponentActivity() {
               onUnregister = { Engine.unregister(this) },
               onSignIn = { Engine.signIn(this) },
               onStart = { Engine.start(::requestWearablesPermission) },
+              onCameraChange = { Engine.setCameraEnabled(it, ::requestWearablesPermission) },
               onCopyLog = ::copyLog,
               onNotificationAccess = ::openNotificationAccess,
           )
@@ -156,6 +157,7 @@ private fun Screen(
     onUnregister: () -> Unit,
     onSignIn: () -> Unit,
     onStart: () -> Unit,
+    onCameraChange: (Boolean) -> Unit,
     onCopyLog: () -> Unit,
     onNotificationAccess: () -> Unit,
 ) {
@@ -179,7 +181,7 @@ private fun Screen(
       }
     }
 
-    ConversationSection(state, onStart)
+    ConversationSection(state, onStart, onCameraChange)
     GlassesSection(state, onGrantPermissions, onInstallMetaAi, onRegister, onUnregister)
     AssistantSection(state)
     if (!state.liveMode) ChatGptSection(state, onSignIn)
@@ -189,7 +191,11 @@ private fun Screen(
 }
 
 @Composable
-private fun ConversationSection(state: UiState, onStart: () -> Unit) {
+private fun ConversationSection(
+    state: UiState,
+    onStart: () -> Unit,
+    onCameraChange: (Boolean) -> Unit,
+) {
   val assistantReady = if (state.liveMode) state.geminiKeySet else state.signedIn
   val ready = assistantReady && state.registered && state.permissionsGranted
   Section("Conversation") {
@@ -200,6 +206,13 @@ private fun ConversationSection(state: UiState, onStart: () -> Unit) {
     ) {
       Text(if (state.running) "Stop" else "Start conversation")
     }
+    SettingSwitch(
+        title = "Glasses camera",
+        subtitle = "Turn off to continue with voice only.",
+        checked = state.cameraEnabled,
+        enabled = !state.running || state.sessionState != "—",
+        onChange = onCameraChange,
+    )
     if (!ready && !state.running) {
       Text(
           "Finish the steps below first: permissions, linking the glasses, and " +
@@ -290,13 +303,30 @@ private fun AssistantSection(state: UiState) {
     SettingSwitch(
         title = "Live voice (Gemini Live)",
         subtitle =
-            "The model hears and speaks by itself, you can interrupt it, and it sees the " +
-                "camera all the time. Needs a Gemini API key. Off: GPT on your ChatGPT plan.",
+            "Talk with Gemini in real time. It sees what the glasses see when the camera is on. " +
+                "Needs a Gemini API key. Off: GPT on your ChatGPT plan.",
         checked = state.liveMode,
         enabled = !state.running,
         onChange = { Engine.setLiveMode(it) },
     )
     if (state.liveMode) {
+      var expanded by remember { mutableStateOf(false) }
+      Box {
+        OutlinedButton(onClick = { expanded = true }, enabled = !state.running) {
+          Text("Model: ${state.geminiModel}")
+        }
+        DropdownMenu(expanded = expanded && !state.running, onDismissRequest = { expanded = false }) {
+          GEMINI_MODELS.forEach { model ->
+            DropdownMenuItem(
+                text = { Text(model) },
+                onClick = {
+                  Engine.setGeminiModel(model)
+                  expanded = false
+                },
+            )
+          }
+        }
+      }
       StatusLine(state.geminiKeySet, "Gemini API key saved on this phone")
       if (state.geminiKeySet) {
         TextButton(onClick = { Engine.clearGeminiKey() }) { Text("Delete key") }

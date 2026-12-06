@@ -34,6 +34,7 @@ import org.json.JSONObject
  */
 class GeminiLive(
     private val apiKey: String,
+    private val model: String,
     private val instructions: String,
     private val resumeHandle: String?,
     /** False sends only the fields every Live model accepts, as a fallback when setup is refused. */
@@ -43,6 +44,7 @@ class GeminiLive(
     private val inputDevice: AudioDeviceInfo?,
     private val callAudio: Boolean,
     private val frameSource: () -> ByteArray?,
+    private val cameraEnabled: () -> Boolean,
     private val events: Events,
 ) {
   interface Events {
@@ -68,7 +70,6 @@ class GeminiLive(
   }
 
   companion object {
-    const val MODEL = "gemini-3.8-live"
     private const val URL =
         "wss://generativelanguage.googleapis.com/ws/" +
             "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
@@ -185,7 +186,7 @@ class GeminiLive(
   private fun setupMessage(): String {
     val setup =
         JSONObject()
-            .put("model", "models/$MODEL")
+            .put("model", "models/$model")
             .put(
                 "generationConfig",
                 JSONObject().put("responseModalities", JSONArray().put("AUDIO")),
@@ -393,7 +394,7 @@ class GeminiLive(
     var misses = 0
     while (!stopped) {
       Thread.sleep(FRAME_INTERVAL_MS)
-      if (!ready) continue
+      if (!ready || !cameraEnabled()) continue
       // Nothing new from the glasses, nothing to send.
       val current = Frames.count
       if (current == lastFrame) {
@@ -410,7 +411,9 @@ class GeminiLive(
         continue
       }
       lastFrame = current
-      socket?.send(head + Base64.encodeToString(jpeg, Base64.NO_WRAP) + "\"}}}")
+      val message = head + Base64.encodeToString(jpeg, Base64.NO_WRAP) + "\"}}}"
+      if (!cameraEnabled()) continue
+      socket?.send(message)
       if (sent % PREVIEW_EVERY == 0) events.onFrameSent(jpeg)
       sent += 1
     }
