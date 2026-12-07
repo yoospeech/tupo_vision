@@ -1,0 +1,33 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Jev vs Gemini latency lab</title><style>body{font:16px system-ui;max-width:1000px;margin:32px auto;padding:0 18px;color:#192b36}h1{font-size:28px}p{line-height:1.6}.inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}label{display:flex;justify-content:space-between;gap:8px;align-items:center}input{width:90px;padding:5px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{padding:9px;text-align:right;border-bottom:1px solid #ddd}td:first-child,th:first-child{text-align:left}.lane{position:relative;background:#edf2f3;height:28px;margin:4px 0 14px}.seg{position:absolute;background:#187d80;height:100%;border-right:1px solid white;box-sizing:border-box}.source{background:#7d8a97}.note{background:#f3f5f7;padding:12px}button,select{padding:8px;margin:6px 0}</style><h1>Jev / Gemini 지연시간 실험실</h1><p class="note">실측값이 아닌 결정론적 시나리오 모델. Gemini는 발화 종료형 가정이며 내부 구조나 실제 통역 정책을 단정하지 않는다. Jev 의미 경계는 정답을 미리 부여한 oracle 가정이다. 모델 정확도·CPU 경쟁·재번역·콜드 스타트는 미반영.</p><label>발화 시나리오 <select id="scenario"></select></label><div class="inputs" id="inputs"></div><button id="reset">Reset assumptions</button><h2>결과 (ms)</h2><table><thead><tr><th>Pipeline</th><th>첫 음성 (발화 시작 기준)</th><th>첫 음성 − 발화 종료</th><th>재생 완료</th></tr></thead><tbody id="rows"></tbody></table><h2>재생 타임라인</h2><p id="scale"></p><div id="lanes"></div><p>음수는 원문 발화가 끝나기 전에 번역 음성이 시작됨을 뜻한다. 재생 완료에는 번역 길이 비율과 직렬 재생 대기가 포함된다. 정식 ATD/YAAL은 실제 정렬된 음성에서 산출해야 한다.</p><script>function simulate(p, boundaries) {
+  const end = boundaries[boundaries.length-1];
+  const period = Math.ceil(p.jev/p.hop)*p.hop || p.hop;
+  const results = [];
+  function local(name, cuts, semantic) {
+    let mtFree=0, ttsFree=0, speakerFree=0, previous=0;
+    const segments=cuts.map(b=>{
+      const captured=b+p.capture;
+      const ready=semantic ? Math.ceil(captured/period)*period+p.jev : captured+p.vad;
+      const mtStart=Math.max(ready,captured+p.asr,mtFree);
+      const mtEnd=mtStart+p.mt; mtFree=mtEnd;
+      const ttsEnd=Math.max(mtEnd,ttsFree)+p.tts; ttsFree=ttsEnd;
+      const start=Math.max(ttsEnd+p.play,speakerFree);
+      const finish=start+(b-previous)*p.ratio;
+      previous=b; speakerFree=finish;
+      return {boundary:b, start, finish};
+    });
+    results.push({name,first:segments[0].start,afterEnd:segments[0].start-end,last:segments.at(-1).finish,segments});
+  }
+  const first=end+p.capture+p.cloudVad+p.network+p.cloud+p.play;
+  results.push({name:"Gemini (turn-end scenario)",first,afterEnd:first-end,last:first+end*p.ratio,segments:[{boundary:end,start:first,finish:first+end*p.ratio}]});
+  local("Local VAD + ASR/MT/TTS",[end],false);
+  local("Local Jev endpoint",[end],true);
+  local("Local Jev semantic chunks",boundaries,true);
+  return results;
+}
+const defaults={"capture":60,"hop":320,"jev":150,"asr":120,"mt":180,"tts":100,"play":80,"vad":500,"cloudVad":400,"network":80,"cloud":350,"ratio":0.9}, cases={"Short [2 s]":[2000],"Medium [6 s]":[2200,4200,6000],"Long [12 s]":[2400,4900,7400,9900,12000]};
+const labels={capture:"HFP capture (ms)",hop:"Jev polling (ms)",jev:"Jev decision (ms)",asr:"ASR tail (ms)",mt:"MT per segment (ms)",tts:"TTS startup (ms)",play:"Playback buffer (ms)",vad:"Local VAD wait (ms)",cloudVad:"Gemini endpoint (ms)",network:"Cloud network (ms)",cloud:"Cloud generation (ms)",ratio:"Output duration ratio"};
+const inputs=document.getElementById('inputs'), select=document.getElementById('scenario');
+for(const key of Object.keys(cases)){const o=document.createElement('option');o.value=key;o.textContent=key;select.append(o)} select.selectedIndex=1;
+for(const [k,v] of Object.entries(defaults)){const l=document.createElement('label');l.textContent=labels[k];const i=document.createElement('input');i.type='number';i.min=k==='ratio'?0.1:k==='hop'?1:0;i.max=k==='ratio'?3:10000;i.step=k==='ratio'?0.1:1;i.value=v;i.id=k;i.oninput=render;l.append(i);inputs.append(l)}
+function render(){const p={};for(const k of Object.keys(defaults)){const i=document.getElementById(k);if(!i.checkValidity()||i.value==='')return;p[k]=Number(i.value)}const b=cases[select.value],r=simulate(p,b),max=Math.max(...r.map(x=>x.last),b.at(-1));document.getElementById('rows').innerHTML=r.map(x=>'<tr><td>'+x.name+'</td>'+[x.first,x.afterEnd,x.last].map(v=>'<td>'+Math.round(v)+'</td>').join('')+'</tr>').join('');document.getElementById('scale').textContent='0 – '+Math.round(max)+' ms';const l=document.getElementById('lanes');l.replaceChildren();for(const x of [{name:'Source speech',segments:[{start:0,finish:b.at(-1)}]},...r]){const t=document.createElement('div');t.textContent=x.name;l.append(t);const lane=document.createElement('div');lane.className='lane';for(const s of x.segments){const el=document.createElement('div');el.className='seg'+(x.name==='Source speech'?' source':'');el.style.left=100*s.start/max+'%';el.style.width=100*(s.finish-s.start)/max+'%';el.title=Math.round(s.start)+'–'+Math.round(s.finish)+' ms';lane.append(el)}l.append(lane)}}
+select.onchange=render;document.getElementById('reset').onclick=()=>{for(const [k,v] of Object.entries(defaults))document.getElementById(k).value=v;render()};render();</script></html>
