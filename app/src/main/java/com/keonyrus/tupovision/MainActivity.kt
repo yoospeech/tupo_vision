@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,8 +48,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -64,8 +67,20 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-private val Accent = Color(0xFF19C37D)
+private val Accent = Color(0xFFDDBAFF)
 private val Warning = Color(0xFFFFB454)
+private val OverlapColors = darkColorScheme(
+    primary = Accent,
+    onPrimary = Color(0xFF382056),
+    secondary = Color(0xFFFFAFE1),
+    background = Color(0xFF1E132B),
+    surface = Color(0xFF2A1B39),
+    onSurface = Color(0xFFF8EDFF),
+    surfaceVariant = Color(0xFF40304C),
+    onSurfaceVariant = Color(0xFFDFCCE9),
+    outline = Color(0xFFA791B3),
+)
+private val OverlapBackdrop = Brush.verticalGradient(listOf(Color(0xFF291838), Color(0xFF14101E)))
 
 class MainActivity : ComponentActivity() {
 
@@ -96,7 +111,7 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     setContent {
       val state by Engine.state.collectAsStateWithLifecycle()
-      MaterialTheme(colorScheme = darkColorScheme(primary = Accent, onPrimary = Color.Black)) {
+      MaterialTheme(colorScheme = OverlapColors) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
           Screen(
               state = state,
@@ -109,6 +124,7 @@ class MainActivity : ComponentActivity() {
               onCameraChange = { Engine.setCameraEnabled(it, ::requestWearablesPermission) },
               onCopyLog = ::copyLog,
               onNotificationAccess = ::openNotificationAccess,
+              onGrantToolPermissions = { androidPermissions.launch(it) },
           )
         }
       }
@@ -117,7 +133,13 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
+    Engine.setVisibleActivity(this)
     Engine.refreshEnvironment()
+  }
+
+  override fun onPause() {
+    Engine.setVisibleActivity(null, previous = this)
+    super.onPause()
   }
 
   private fun requestAndroidPermissions() {
@@ -144,7 +166,7 @@ class MainActivity : ComponentActivity() {
 
   private fun copyLog() {
     val clipboard = getSystemService(ClipboardManager::class.java)
-    clipboard.setPrimaryClip(ClipData.newPlainText("Tupo Vision log", Engine.logText()))
+    clipboard.setPrimaryClip(ClipData.newPlainText("${getString(R.string.app_name)} log", Engine.logText()))
   }
 }
 
@@ -160,16 +182,18 @@ private fun Screen(
     onCameraChange: (Boolean) -> Unit,
     onCopyLog: () -> Unit,
     onNotificationAccess: () -> Unit,
+    onGrantToolPermissions: (Array<String>) -> Unit,
 ) {
   Column(
       modifier =
           Modifier.fillMaxSize()
+              .background(OverlapBackdrop)
               .safeDrawingPadding()
               .verticalScroll(rememberScrollState())
               .padding(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    Text("Tupo Vision", style = MaterialTheme.typography.headlineSmall)
+    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
 
     val error = state.error
     if (error != null) {
@@ -183,7 +207,7 @@ private fun Screen(
 
     ConversationSection(state, onStart, onCameraChange)
     GlassesSection(state, onGrantPermissions, onInstallMetaAi, onRegister, onUnregister)
-    AssistantSection(state)
+    AssistantSection(state, onGrantToolPermissions)
     if (!state.liveMode) ChatGptSection(state, onSignIn)
     SettingsSection(state, onNotificationAccess)
     LogSection(state, onCopyLog)
@@ -208,7 +232,7 @@ private fun ConversationSection(
     }
     SettingSwitch(
         title = "Glasses camera",
-        subtitle = "Turn off to continue with voice only.",
+        subtitle = "On by default. Turn off to continue with voice only.",
         checked = state.cameraEnabled,
         enabled = !state.running || state.sessionState != "—",
         onChange = onCameraChange,
@@ -298,7 +322,7 @@ private fun GlassesSection(
 }
 
 @Composable
-private fun AssistantSection(state: UiState) {
+private fun AssistantSection(state: UiState, onGrantToolPermissions: (Array<String>) -> Unit) {
   Section("2. Assistant") {
     SettingSwitch(
         title = "Live voice (Gemini Live)",
@@ -327,6 +351,21 @@ private fun AssistantSection(state: UiState) {
           }
         }
       }
+      InterpreterSettings(state)
+      if (!state.interpreterEnabled) {
+        OutlinedButton(
+            onClick = {
+              onGrantToolPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE))
+            },
+        ) { Text("Allow voice calling") }
+        OutlinedButton(
+            onClick = {
+              onGrantToolPermissions(arrayOf(
+                  Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
+              ))
+            },
+        ) { Text("Allow location for nearby search") }
+      }
       StatusLine(state.geminiKeySet, "Gemini API key saved on this phone")
       if (state.geminiKeySet) {
         TextButton(onClick = { Engine.clearGeminiKey() }) { Text("Delete key") }
@@ -354,6 +393,76 @@ private fun AssistantSection(state: UiState) {
         Text(
             "The key is stored encrypted on this phone only and is sent only to Google.",
             style = MaterialTheme.typography.bodySmall,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun InterpreterSettings(state: UiState) {
+  SettingSwitch(
+      title = "Interpreter mode",
+      subtitle = "Two-way interpretation uses the phone microphone and speaker.",
+      checked = state.interpreterEnabled,
+      enabled = !state.running,
+      onChange = Engine::setInterpreterEnabled,
+  )
+  if (state.interpreterEnabled) {
+    val first = state.interpreterFirstLanguage
+    val second = state.interpreterSecondLanguage
+    val autoDetect = state.interpreterToMyLanguageOnly
+    SettingSwitch(
+        title = "Translate any language into my language",
+        subtitle = "Detects the spoken language and plays the translation through the glasses.",
+        checked = autoDetect,
+        enabled = !state.running,
+        onChange = Engine::setInterpreterToMyLanguageOnly,
+    )
+    InterpreterLanguageMenu("My language", first, second.takeUnless { autoDetect }, !state.running) {
+      Engine.setInterpreterLanguages(it, if (it == second) first else second)
+    }
+    if (autoDetect) {
+      SettingSwitch(
+          title = "Use phone microphone",
+          subtitle = "Prefer the phone mic and play translations through the glasses.",
+          checked = state.interpreterPhoneMic,
+          enabled = !state.running,
+          onChange = Engine::setInterpreterPhoneMic,
+      )
+    }
+    if (!autoDetect) {
+      InterpreterLanguageMenu("Other language", second, first, !state.running) {
+        Engine.setInterpreterLanguages(first, it)
+      }
+    }
+  }
+}
+
+private val InterpreterLanguages =
+    listOf("Korean", "English", "Japanese", "Mandarin Chinese", "Spanish", "French", "German", "Vietnamese")
+
+@Composable
+private fun InterpreterLanguageMenu(
+    label: String,
+    selected: String,
+    otherLanguage: String?,
+    enabled: Boolean,
+    onSelect: (String) -> Unit,
+) {
+  var expanded by remember { mutableStateOf(false) }
+  Box {
+    OutlinedButton(onClick = { expanded = true }, enabled = enabled) {
+      Text("$label: $selected")
+    }
+    DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+      InterpreterLanguages.filter { it != otherLanguage }.forEach { language ->
+        DropdownMenuItem(
+            text = { Text(language) },
+            onClick = {
+              onSelect(language)
+              expanded = false
+            },
         )
       }
     }
@@ -426,7 +535,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
       Text(
           "Android only lets an app see which music app is playing with this access. Tupo " +
               "Vision reads no notifications. If the switch there is greyed out, open " +
-              "Android Settings → Apps → Tupo Vision → ⋮ → Allow restricted settings first.",
+              "Android Settings → Apps → IXI-OVERLAP → ⋮ → Allow restricted settings first.",
           style = MaterialTheme.typography.bodySmall,
       )
     }
@@ -438,13 +547,6 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         singleLine = true,
         enabled = !state.standby,
         modifier = Modifier.fillMaxWidth(),
-    )
-    SettingSwitch(
-        title = "Glasses microphone",
-        subtitle = "Turn off if the glasses hear worse than the phone. The phone listens then.",
-        checked = state.glassesMic,
-        enabled = !state.running,
-        onChange = { Engine.setGlassesMic(it) },
     )
     SettingSwitch(
         title = "Interrupt by voice",

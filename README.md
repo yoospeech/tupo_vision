@@ -65,6 +65,13 @@ That is all. Next time, only step 6.
   wake word makes it ignore everything that does not contain that word.
 - **Live voice mode** is a continuous conversation. The model picks up your language by itself.
   If it keeps cutting itself off, turn off **Interrupt by voice** in Settings.
+- **Voice calling:** In Gemini Live, tap **Allow voice calling** and grant Contacts and Phone
+  access. With Tupo Vision open, ask it to call a named contact. Check the recipient it reads
+  back, then say **place the call** or **전화 걸어**. Tupo Vision ends the assistant session when
+  Android takes over the call.
+- **Nearby search:** Tap **Allow location for nearby search**, then ask something like
+  “Find a coffee shop near me.” The app uses the phone's location to identify the area and
+  sends the area name to Gemini for a Google Search. You can also name the area yourself.
 
 ## Which mode to pick
 
@@ -89,7 +96,7 @@ speech on the phone. The real ChatGPT voice mode is not available to other apps 
   saver for the sign-in, and check that a VPN or DNS filter is not blocking the app.
 - **The model cannot see.** Check the line under the Start button: it shows the stream state and
   the last frame. The log says when no video arrives.
-- **Answers are quiet.** With the glasses microphone on, the volume follows the phone's call
+- **Answers are quiet.** When audio plays through the glasses, the volume follows the phone's call
   volume.
 - **Taps on the glasses no longer control music.** Seen on Ray-Ban Meta Gen 1: while Tupo Vision
   is open, play/pause and skip taps on the temple do nothing. Close the app (swipe it away from

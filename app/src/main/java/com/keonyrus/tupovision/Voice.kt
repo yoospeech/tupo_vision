@@ -174,14 +174,8 @@ object AudioRouter {
   val isRouted: Boolean
     get() = routed
 
-  /**
-   * Call-style audio for a live two-way conversation. Uses the glasses when [preferHeadset] is set
-   * and they are connected, otherwise the phone's own microphone and loudspeaker. Call mode is
-   * what switches on Android's echo cancellation, so it is set in both cases. Returns true when
-   * the glasses carry the audio.
-   */
-  suspend fun enableCall(context: Context, preferHeadset: Boolean): Boolean {
-    if (preferHeadset && enable(context)) return true
+  /** Uses the phone microphone and loudspeaker in call mode for echo cancellation. */
+  fun enablePhoneCall(context: Context) {
     if (routed) disable(context)
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     previousMode = audio.mode
@@ -194,17 +188,20 @@ object AudioRouter {
           ?.let { audio.setCommunicationDevice(it) }
     }
     startKeepAlive()
-    return false
   }
 
-  /** The glasses microphone as a recording device, or null when audio is on the phone. */
-  fun inputDevice(context: Context): AudioDeviceInfo? {
-    if (!onHeadset) return null
+  /** The preferred recording device, or null to use the system route. */
+  fun inputDevice(context: Context, preferPhoneMic: Boolean): AudioDeviceInfo? {
+    if (!preferPhoneMic && !onHeadset) return null
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     return runCatching {
           audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            if (preferPhoneMic) {
+              it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC
+            } else {
+              it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                  it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
           }
         }
         .getOrNull()

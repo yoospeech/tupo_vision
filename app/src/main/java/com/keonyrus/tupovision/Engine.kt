@@ -29,6 +29,7 @@ import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -64,6 +65,11 @@ enum class Phase(val label: String) {
 }
 
 data class UiState(
+    val interpreterEnabled: Boolean = false,
+    val interpreterToMyLanguageOnly: Boolean = false,
+    val interpreterPhoneMic: Boolean = false,
+    val interpreterFirstLanguage: String = "Korean",
+    val interpreterSecondLanguage: String = "English",
     val cameraEnabled: Boolean = true,
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val metaInstalled: Boolean = false,
@@ -87,7 +93,6 @@ data class UiState(
     val error: String? = null,
     val model: String = DEFAULT_MODEL,
     val models: List<String> = FALLBACK_MODELS,
-    val glassesMic: Boolean = true,
     val photoMode: Boolean = false,
     val wakeWord: String = "",
     val language: String = "en-US",
@@ -120,6 +125,7 @@ object Engine {
   private const val GEMINI_KEY = "gemini_api_key"
   // Lighter than the per-question frame: one of these goes up every second.
   private const val LIVE_JPEG_QUALITY = 65
+  private const val ONE_WAY_INTERPRETER_SILENCE_MS = 50
 
   val REQUIRED_PERMISSIONS: Array<String> =
       arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO)
@@ -155,6 +161,7 @@ object Engine {
 
   // Live voice
   private var live: GeminiLive? = null
+  private var visibleActivity: WeakReference<Activity>? = null
   private var liveHandle: String? = null
   // 0: full setup resuming the last session, 1: full setup from scratch, 2: bare minimum.
   private var liveAttempt = 0
@@ -170,14 +177,18 @@ object Engine {
       it.copy(
           signedIn = ChatGptAuth.isSignedIn(app),
           model = prefs.getString("model", DEFAULT_MODEL) ?: DEFAULT_MODEL,
-          glassesMic = prefs.getBoolean("glasses_mic", true),
           photoMode = prefs.getBoolean("photo_mode", false),
-          cameraEnabled = prefs.getBoolean("camera_enabled", true),
           wakeWord = prefs.getString("wake_word", "") ?: "",
           language = prefs.getString("language", null) ?: Locale.getDefault().toLanguageTag(),
           geminiKeySet = SecureStore.get(app, GEMINI_KEY) != null,
           geminiModel = prefs.getString("gemini_model", null)
               ?.takeIf { it in GEMINI_MODELS } ?: DEFAULT_GEMINI_MODEL,
+          interpreterFirstLanguage =
+              prefs.getString("interpreter_first_language", null) ?: it.interpreterFirstLanguage,
+          interpreterToMyLanguageOnly = prefs.getBoolean("interpreter_to_my_language_only", false),
+          interpreterPhoneMic = prefs.getBoolean("interpreter_phone_mic", false),
+          interpreterSecondLanguage =
+              prefs.getString("interpreter_second_language", null) ?: it.interpreterSecondLanguage,
           liveMode = prefs.getBoolean("live_mode", false),
           bargeIn = prefs.getBoolean("barge_in", true),
           triggerPackage =
@@ -204,6 +215,12 @@ object Engine {
       )
     }
     if (granted) ensureWearables()
+  }
+
+  fun setVisibleActivity(activity: Activity?, previous: Activity? = null) {
+    if (activity != null || visibleActivity?.get() === previous) {
+      visibleActivity = activity?.let { WeakReference(it) }
+    }
   }
 
   /** The SDK may only be touched after Bluetooth permission is granted. */
@@ -350,11 +367,6 @@ object Engine {
     prefs().edit().putString("model", value).apply()
   }
 
-  fun setGlassesMic(value: Boolean) {
-    update { it.copy(glassesMic = value) }
-    prefs().edit().putBoolean("glasses_mic", value).apply()
-  }
-
   fun setPhotoMode(value: Boolean) {
     update { it.copy(photoMode = value) }
     prefs().edit().putBoolean("photo_mode", value).apply()
@@ -385,6 +397,31 @@ object Engine {
     if (_state.value.running || model !in GEMINI_MODELS) return
     prefs().edit().putString("gemini_model", model).apply()
     update { it.copy(geminiModel = model) }
+  }
+
+  fun setInterpreterEnabled(enabled: Boolean) {
+    if (!_state.value.running) update { it.copy(interpreterEnabled = enabled) }
+  }
+
+  fun setInterpreterToMyLanguageOnly(enabled: Boolean) {
+    if (_state.value.running) return
+    prefs().edit().putBoolean("interpreter_to_my_language_only", enabled).apply()
+    update { it.copy(interpreterToMyLanguageOnly = enabled) }
+  }
+
+  fun setInterpreterLanguages(first: String, second: String) {
+    if (_state.value.running || first == second) return
+    prefs().edit()
+        .putString("interpreter_first_language", first)
+        .putString("interpreter_second_language", second)
+        .apply()
+    update { it.copy(interpreterFirstLanguage = first, interpreterSecondLanguage = second) }
+  }
+
+  fun setInterpreterPhoneMic(enabled: Boolean) {
+    if (_state.value.running) return
+    prefs().edit().putBoolean("interpreter_phone_mic", enabled).apply()
+    update { it.copy(interpreterPhoneMic = enabled) }
   }
 
   fun setGeminiKey(value: String) {
@@ -538,7 +575,6 @@ object Engine {
   }
 
   fun setCameraEnabled(enabled: Boolean, requestPermission: suspend (Permission) -> PermissionStatus) {
-    prefs().edit().putBoolean("camera_enabled", enabled).apply()
     update { it.copy(cameraEnabled = enabled, frame = null) }
     if (!enabled) {
       val hadCamera = camera != null
@@ -744,16 +780,11 @@ object Engine {
       return
     }
     scope.launch {
-      val settings = _state.value
-      val routed = settings.glassesMic && AudioRouter.enable(app)
-      if (settings.glassesMic && !routed) {
-        log("Glasses microphone unavailable over Bluetooth, using the phone microphone")
-      }
-      if (!voiceActive) return@launch
+      if (!enableGlassesAudio()) return@launch
 
       val speech = tts ?: Tts(app) { ok -> if (!ok) log("Text-to-speech failed to start") }.also { tts = it }
       withTimeoutOrNull(3000) { while (!speech.ready) delay(50) }
-      if (!speech.configure(speechLanguage(), routed)) {
+      if (!speech.configure(speechLanguage(), throughCallAudio = true)) {
         log("The phone has no text-to-speech voice for ${speechLanguage()}")
       }
 
@@ -765,6 +796,15 @@ object Engine {
       }
       if (voiceActive) listen()
     }
+  }
+
+  private suspend fun enableGlassesAudio(): Boolean {
+    val connected = AudioRouter.enable(app)
+    if (!voiceActive) return false
+    if (connected) return true
+    fail("Connect the glasses for Bluetooth call audio and try again")
+    shutdown()
+    return false
   }
 
   private fun pauseVoice(reason: String) {
@@ -1044,10 +1084,11 @@ object Engine {
         shutdown()
         return@launch
       }
-      val wantGlasses = _state.value.glassesMic
-      val onGlasses = AudioRouter.enableCall(app, wantGlasses)
-      if (wantGlasses && !onGlasses) {
-        log("Glasses audio unavailable over Bluetooth, using the phone")
+      val settings = _state.value
+      if (settings.interpreterEnabled && !settings.interpreterToMyLanguageOnly) {
+        AudioRouter.enablePhoneCall(app)
+      } else if (!enableGlassesAudio()) {
+        return@launch
       }
       if (voiceActive) connectLive(key)
     }
@@ -1055,16 +1096,40 @@ object Engine {
 
   private fun connectLive(key: String) {
     live?.stop()
-    val events = LiveEvents()
+    val settings = _state.value
+    val tools = if (!settings.interpreterEnabled && liveAttempt < 2) {
+      LiveTools(app) { intent ->
+        val activity = visibleActivity?.get()
+        if (activity == null) {
+          false
+        } else {
+          activity.startActivity(intent)
+          shutdown()
+          true
+        }
+      }
+    } else {
+      null
+    }
+    val events = LiveEvents(tools)
+    val oneWayInterpreter = settings.interpreterEnabled && settings.interpreterToMyLanguageOnly
+    val preferPhoneMic = oneWayInterpreter && settings.interpreterPhoneMic
     val session =
         GeminiLive(
             apiKey = key,
             model = _state.value.geminiModel,
-            instructions = liveInstructions(),
+            instructions =
+                if (settings.interpreterEnabled) {
+                  interpreterInstructions()
+                } else {
+                  liveInstructions() + if (tools != null) LiveTools.INSTRUCTIONS else ""
+                },
             resumeHandle = if (liveAttempt == 0) liveHandle else null,
             fullSetup = liveAttempt < 2,
+            silenceDurationMs = if (oneWayInterpreter) ONE_WAY_INTERPRETER_SILENCE_MS else null,
+            tools = tools,
             bargeIn = _state.value.bargeIn,
-            inputDevice = AudioRouter.inputDevice(app),
+            inputDevice = AudioRouter.inputDevice(app, preferPhoneMic),
             callAudio = AudioRouter.isRouted,
             cameraEnabled = { _state.value.cameraEnabled },
             frameSource = {
@@ -1080,7 +1145,7 @@ object Engine {
   }
 
   /** Session callbacks come from background threads; each is replayed on the main thread. */
-  private class LiveEvents : GeminiLive.Events {
+  private class LiveEvents(private val tools: LiveTools?) : GeminiLive.Events {
     var owner: GeminiLive? = null
 
     /** Drops callbacks from a session that has since been replaced or stopped. */
@@ -1096,6 +1161,7 @@ object Engine {
     }
 
     override fun onUserText(delta: String) = onMain {
+      tools?.onSpeech(delta)
       if (liveTurnDone) {
         liveTurnDone = false
         update { it.copy(question = delta, answer = "") }
@@ -1117,7 +1183,10 @@ object Engine {
       update { it.copy(phase = if (speaking) Phase.SPEAKING else Phase.LISTENING) }
     }
 
-    override fun onTurnComplete() = onMain { liveTurnDone = true }
+    override fun onTurnComplete() = onMain {
+      tools?.onTurnComplete()
+      liveTurnDone = true
+    }
 
     override fun onResumeHandle(handle: String) = onMain { liveHandle = handle }
 
@@ -1197,13 +1266,29 @@ object Engine {
     }
   }
 
+  private fun interpreterInstructions(): String {
+    val settings = _state.value
+    val first = settings.interpreterFirstLanguage
+    val second = settings.interpreterSecondLanguage
+    val direction = if (settings.interpreterToMyLanguageOnly) {
+      "Detect the language of each utterance and translate it into $first, even if the speaker " +
+          "switches languages. Stay silent when the entire utterance is already in $first."
+    } else {
+      "Translate $first speech into $second and $second speech into $first. Ignore other languages."
+    }
+    return "You are a spoken interpreter. $direction " +
+        "After the speaker finishes an utterance that should be translated, say only the translation aloud. " +
+        "Translate questions instead of answering them. Do not introduce yourself or explain " +
+        "your role."
+  }
+
   private fun liveInstructions(): String =
-      "You are a voice assistant in smart glasses. You hear the user and see video from the " +
-          "camera of their glasses: it is what is in front of them right now. Talk naturally " +
+      "You are a voice assistant in smart glasses. You hear the user and may receive images " +
+          "from the glasses camera when it is on. Talk naturally " +
           "and briefly, like a person in conversation: one to three sentences unless asked " +
           "for more. Always answer in the language the user speaks to you. Use the video when " +
-          "asked about what is visible, and do not describe it unasked. If what they ask " +
-          "about is not visible or not legible, say so. Respond only to speech addressed to you."
+          "asked about what is visible, and do not describe it unasked. If no current image is " +
+          "available or the requested detail is unclear, say so. Respond only to speech addressed to you."
 
   // ---- plumbing ----
 

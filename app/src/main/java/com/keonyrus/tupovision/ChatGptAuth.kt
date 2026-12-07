@@ -242,7 +242,7 @@ object ChatGptAuth {
             client.getOutputStream(),
             200,
             "ChatGPT connected",
-            "You can go back to Tupo Vision.",
+            "You can go back to IXI-OVERLAP.",
         )
         return Callback(code, clientId)
       }
@@ -254,7 +254,7 @@ object ChatGptAuth {
     val html =
         "<!doctype html><html><head><meta charset=\"utf-8\">" +
             "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" +
-            "<title>Tupo Vision</title></head>" +
+            "<title>IXI-OVERLAP</title></head>" +
             "<body style=\"font-family:sans-serif;text-align:center;padding:22vh 24px 0;" +
             "background:#101114;color:#f2f2f2\"><h2>$title</h2><p>$text</p></body></html>"
     val body = html.toByteArray(Charsets.UTF_8)
