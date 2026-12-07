@@ -73,6 +73,45 @@ That is all. Next time, only step 6.
   “Find a coffee shop near me.” The app uses the phone's location to identify the area and
   sends the area name to Gemini for a Google Search. You can also name the area yourself.
 
+## Mirror Gemini Live to a Windows demo screen
+
+1. Install Python 3.11 or later on Windows. Run `demo_server\run.bat` from Command Prompt.
+   The launcher creates a local virtual environment and prints a new pairing code each run.
+2. Connect the phone and PC to the same Wi-Fi. Allow Python on the Windows private network
+   if prompted. Use `ipconfig` to find the PC's Wi-Fi IPv4 address.
+3. In Chrome on the PC, open `http://localhost:8765`, enter the pairing code, and select
+   **Connect**. Attach the HDMI display and select **Fullscreen**.
+4. In Android, select **Live voice**. Under **Settings**, enter the PC address and port
+   (for example, `192.168.1.20:8765`) and the same pairing code. Turn on **Enable Demo
+   Mirroring**, then start a Gemini conversation with the glasses camera enabled.
+5. The viewer starts muted. Use its **Muted** button and volume control to bring up HDMI
+   audio. Keep the volume low enough to avoid feeding the room audio back into the glasses.
+   To stop sharing, turn off **Enable Demo Mirroring**.
+
+The server pairs one Android publisher with one browser per run. It relays SDP with ICE
+candidates, PCM and captions. Video goes directly from Android to Chrome over WebRTC.
+The browser plays and mixes mono 16 kHz microphone PCM and 24 kHz response PCM using Web
+Audio. This is a hybrid transport. It uses the existing Android audio devices and adds no
+browser capture. The browser schedules audio on arrival, so congestion can affect A/V sync
+and there can be a short audible tail after an interruption.
+
+Use a trusted private Wi-Fi for the default HTTP mode. The pairing code restricts
+participants, while HTTP leaves signaling, PCM and captions visible to network observers.
+For encrypted signaling and audio, launch `run.bat --cert cert.pem --key key.pem` with a
+certificate trusted by both devices and use the matching HTTPS address on both. The
+server has no STUN or TURN relay, so the phone and browser need direct LAN connectivity.
+Guest networks with client isolation may prevent the video connection.
+
+Run the pairing and relay tests from the repository root after the first server setup.
+
+```bat
+demo_server\.venv\Scripts\python.exe -m unittest discover -s demo_server -v
+```
+
+Before a Gen 2 demo, check that the browser shows the expected camera orientation and
+plays both voices while Gemini remains audible in the glasses. Try an interruption,
+pause and resume, switching off the camera, and disconnecting the PC during a response.
+
 ## Which mode to pick
 
 | | ChatGPT plan | Gemini Live |
@@ -109,6 +148,8 @@ speech on the phone. The real ChatGPT voice mode is not available to other apps 
 - The app has no server and no analytics of its own. Audio, frames and text go straight from your
   phone to the assistant you picked: OpenAI in ChatGPT mode, Google in Gemini Live mode. In
   ChatGPT mode, speech is recognised and synthesised by your phone's own speech services.
+- When you enable Demo Mirroring, the phone also shares camera frames, audio and captions
+  with the paired PC. The demo server runs on that PC and keeps no media recordings.
 - ChatGPT tokens and the Gemini key are stored on the phone only, encrypted with a key held in
   the Android Keystore. They are never written to the log.
 - Meta's SDK is asked not to send its own analytics and crash reports from this app.

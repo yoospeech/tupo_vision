@@ -383,6 +383,7 @@ object Engine {
   }
 
   fun setLiveMode(value: Boolean) {
+    if (!value) DemoPublisher.stop()
     update { it.copy(liveMode = value) }
     prefs().edit().putBoolean("live_mode", value).apply()
   }
@@ -667,7 +668,10 @@ object Engine {
               stream = video
               cameraJobs +=
                   scope.launch {
-                    video.videoStream.collect { frame -> Frames.offer(frame) }
+                    video.videoStream.collect { frame ->
+                      Frames.offer(frame)
+                      if (_state.value.liveMode) DemoPublisher.offerVideoFrame(frame)
+                    }
                   }
               cameraJobs += scope.launch { video.state.collect { onStreamState(it) } }
               cameraJobs +=
@@ -739,6 +743,7 @@ object Engine {
     stt = null
     tts?.stop()
     live?.stop()
+    DemoPublisher.endConversation()
     live = null
     liveHandle = null
     liveAttempt = 0
@@ -816,6 +821,7 @@ object Engine {
     tts?.stop()
     // The live session is closed too; its handle lets the next one pick the conversation up.
     live?.stop()
+    DemoPublisher.endConversation()
     live = null
     liveAttempt = 0
     // Free the hands-free link so music can play through the glasses while paused.

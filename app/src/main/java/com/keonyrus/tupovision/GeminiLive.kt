@@ -251,10 +251,19 @@ internal class GeminiLive(
         }
       }
       val heard = content.optJSONObject("inputTranscription")?.optString("text")
-      if (!heard.isNullOrEmpty()) events.onUserText(heard)
+      if (!heard.isNullOrEmpty()) {
+        events.onUserText(heard)
+        DemoPublisher.event("user", heard)
+      }
       val said = content.optJSONObject("outputTranscription")?.optString("text")
-      if (!said.isNullOrEmpty()) events.onModelText(said)
-      if (content.optBoolean("turnComplete")) events.onTurnComplete()
+      if (!said.isNullOrEmpty()) {
+        events.onModelText(said)
+        DemoPublisher.event("assistant", said)
+      }
+      if (content.optBoolean("turnComplete")) {
+        events.onTurnComplete()
+        DemoPublisher.event("turn")
+      }
     }
     val calls = message.optJSONObject("toolCall")?.optJSONArray("functionCalls")
     if (calls != null) {
@@ -351,6 +360,7 @@ internal class GeminiLive(
         val read = record.read(chunk, 0, chunk.size)
         if (read < 0) break
         if (read == 0 || !ready) continue
+        DemoPublisher.offerAudio(false, chunk, 0, read)
         val muted = !bargeIn && speaking
         val payload = Base64.encodeToString(if (muted) silence else chunk, 0, read, Base64.NO_WRAP)
         socket?.send("$head$payload\"}}}")
@@ -411,18 +421,24 @@ internal class GeminiLive(
           if (speaking) {
             speaking = false
             events.onModelSpeaking(false)
+            DemoPublisher.event("speaking", "false")
           }
           continue
         }
         if (!speaking) {
           speaking = true
           events.onModelSpeaking(true)
+          DemoPublisher.event("speaking", "true")
         }
         val epoch = playbackEpoch
         var offset = 0
         while (offset < chunk.size && !stopped && epoch == playbackEpoch) {
+          val mirrorEpoch = DemoPublisher.assistantEpoch()
           val written = player.write(chunk, offset, chunk.size - offset)
           if (written <= 0) break
+          if (!stopped && epoch == playbackEpoch) {
+            DemoPublisher.offerAudio(true, chunk, offset, written, mirrorEpoch)
+          }
           offset += written
         }
       }
@@ -436,6 +452,7 @@ internal class GeminiLive(
   /** The user started talking over the model: drop everything not yet played. */
   private fun interruptPlayback() {
     playbackEpoch += 1
+    DemoPublisher.onInterrupted()
     voiceQueue.clear()
     val player = track ?: return
     runCatching {

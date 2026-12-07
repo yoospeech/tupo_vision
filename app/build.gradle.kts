@@ -69,6 +69,7 @@ dependencies {
   implementation(libs.androidx.browser)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.okhttp)
+  implementation("io.github.webrtc-sdk:android:150.7871.01")
   implementation(libs.mwdat.core)
   implementation(libs.mwdat.camera)
 }

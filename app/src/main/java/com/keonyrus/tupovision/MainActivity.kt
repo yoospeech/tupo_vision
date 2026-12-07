@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -517,6 +518,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         "Change these while the conversation is stopped; they apply from the next start.",
         style = MaterialTheme.typography.bodySmall,
     )
+    DemoMirroringSettings(state.liveMode)
     SettingSwitch(
         title = "Standby (experimental)",
         subtitle =
@@ -584,6 +586,39 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
     )
   }
+}
+
+@Composable
+private fun DemoMirroringSettings(liveMode: Boolean) {
+  val context = LocalContext.current
+  val status by DemoPublisher.status.collectAsStateWithLifecycle()
+  var address by remember { mutableStateOf("") }
+  var code by remember { mutableStateOf("") }
+  val enabled = status != "Disabled"
+  SettingSwitch(
+      title = "Enable Demo Mirroring",
+      subtitle = "Share Gemini Live audio, camera and captions with a paired PC.",
+      checked = enabled,
+      enabled = enabled || (liveMode && address.isNotBlank() && code.isNotBlank()),
+      onChange = { if (it) DemoPublisher.start(context, address, code) else DemoPublisher.stop() },
+  )
+  OutlinedTextField(
+      value = address,
+      onValueChange = { address = it },
+      label = { Text("Demo Server Address") },
+      placeholder = { Text("192.168.1.20:8765") },
+      enabled = !enabled,
+      singleLine = true,
+  )
+  OutlinedTextField(
+      value = code,
+      onValueChange = { code = it.trim() },
+      label = { Text("Pairing Code") },
+      enabled = !enabled,
+      singleLine = true,
+      visualTransformation = PasswordVisualTransformation(),
+  )
+  Text("Demo connection · $status", style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable

@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ixi OVERLAP</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #101114; color: #eeeef4 }
+* { box-sizing: border-box }
+body { margin: 0; min-height: 100vh; display: grid; grid-template-rows: auto 1fr auto; gap: 18px; padding: clamp(14px, 2vw, 40px) }
+header, footer, form, .controls { display: flex; gap: 14px; align-items: center; flex-wrap: wrap }
+header { justify-content: space-between }
+h1 { font-size: clamp(26px, 3vw, 52px); margin: 0; letter-spacing: -.055em }
+h2 { margin: 0; font-size: 13px; letter-spacing: .13em; color: #bcbecb }
+output { color: #d7d6e5 }
+#live { color: #e1ff9b; border: 1px solid #6d823f; border-radius: 999px; padding: 5px 12px }
+main { min-height: 0; display: grid; grid-template-columns: minmax(0, 3fr) minmax(250px, 1fr); gap: 18px }
+.stage { position: relative; display: grid; min-height: 280px; place-items: center; background: #07080b; overflow: hidden; border: 1px solid #292c36; border-radius: 16px }
+video { display: block; position: absolute; width: 100%; height: 100%; object-fit: contain }
+#placeholder { position: relative; padding: 12px 18px; background: #101114e8; border-radius: 10px }
+aside { display: grid; grid-template-rows: 1fr 1fr; gap: 12px; min-height: 0 }
+article { min-height: 0; background: #181a21; border: 1px solid #292c36; border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 12px }
+.caption { font-size: clamp(16px, 1.55vw, 30px); line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 32vh; margin: 0 }
+meter { width: 100%; height: 9px; accent-color: #bef064 }
+button, input[type=password] { border: 1px solid #414553; border-radius: 8px; background: #20232b; color: inherit; padding: 9px 12px; font: inherit }
+button { cursor: pointer }
+button[aria-pressed=true] { background: #333b29 }
+footer { justify-content: space-between }
+.controls { gap: 12px }
+@media (max-width: 840px) { main { grid-template-columns: 1fr } aside { grid-template-columns: 1fr 1fr; grid-template-rows: auto } }
+</style>
+</head>
+<body>
+<header>
+  <h1>ixi OVERLAP</h1>
+  <div class="controls"><strong id="live" hidden>LIVE</strong><output id="status" aria-live="polite">Disconnected</output></div>
+</header>
+<main>
+  <section class="stage" aria-label="Glasses POV">
+    <video id="pov" autoplay muted playsinline></video>
+    <span id="placeholder">Waiting for glasses camera</span>
+  </section>
+  <aside>
+    <article>
+      <h2>USER</h2>
+      <meter id="user-level" aria-label="User audio level" min="0" max="1" value="0"></meter>
+      <p class="caption" id="user"></p>
+    </article>
+    <article>
+      <h2>AI ASSISTANT <span id="speaking"></span></h2>
+      <meter id="assistant-level" aria-label="AI audio level" min="0" max="1" value="0"></meter>
+      <p class="caption" id="assistant"></p>
+    </article>
+  </aside>
+</main>
+<footer>
+  <form id="join">
+    <input id="code" type="password" aria-label="Pairing code" placeholder="Pairing code" required autocomplete="off">
+    <button type="submit" id="connect">Connect</button>
+  </form>
+  <div class="controls">
+    <button type="button" id="mute" aria-pressed="true">Muted</button>
+    <label>Volume <input id="volume" type="range" min="0" max="1" step=".01" value=".5"></label>
+    <button type="button" id="fullscreen">Fullscreen</button>
+  </div>
+</footer>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const video = byId("pov");
+const channels = [
+  { name: "user", rate: 16000, next: 0, sources: new Set() },
+  { name: "assistant", rate: 24000, next: 0, sources: new Set() },
+];
+let socket, peer, audio, gain, retry, pairingCode;
+let lastFrame = -Infinity, lastAudio = -Infinity;
+let connected = false, muted = true, turnEnded = false;
+const status = value => { byId("status").value = value; };
+const speech = value => { byId("speaking").textContent = value ? "· SPEAKING" : ""; };
+
+function enableAudio() {
+  if (!audio) {
+    audio = new AudioContext();
+    gain = audio.createGain();
+    gain.connect(audio.destination);
+    for (const channel of channels) {
+      channel.analyser = audio.createAnalyser();
+      channel.analyser.fftSize = 256;
+      channel.samples = new Float32Array(channel.analyser.fftSize);
+      channel.analyser.connect(gain);
+    }
+  }
+  gain.gain.value = muted ? 0 : Number(byId("volume").value);
+  return audio.resume();
+}
+
+function stopAudio(channel) {
+  for (const node of channel.sources) {
+    node.stop();
+    node.disconnect();
+  }
+  channel.sources.clear();
+  channel.next = 0;
+}
+
+function playPcm(data) {
+  if (!connected || !audio || audio.state !== "running" || data.byteLength < 3) return;
+  const pcm = new DataView(data);
+  const channel = channels[pcm.getUint8(0)];
+  if (!channel) return;
+  const now = audio.currentTime;
+  const start = Math.max(channel.next, now + .055);
+  if (start > now + .22) return;
+  const count = (pcm.byteLength - 1) >> 1;
+  const buffer = audio.createBuffer(1, count, channel.rate);
+  const samples = buffer.getChannelData(0);
+  for (let i = 0; i < count; i++) samples[i] = pcm.getInt16(1 + 2 * i, true) / 32768;
+  const node = audio.createBufferSource();
+  channel.sources.add(node);
+  node.buffer = buffer;
+  node.connect(channel.analyser);
+  node.onended = () => {
+    channel.sources.delete(node);
+    node.disconnect();
+  };
+  node.start(start);
+  channel.next = start + buffer.duration;
+  lastAudio = performance.now();
+}
+
+function resetMedia() {
+  connected = false;
+  peer?.close();
+  peer = undefined;
+  video.srcObject = null;
+  lastFrame = lastAudio = -Infinity;
+  for (const channel of channels) {
+    stopAudio(channel);
+    byId(channel.name).textContent = "";
+  }
+  turnEnded = false;
+  speech(false);
+}
+
+function gather(connection) {
+  if (connection.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(new Error("ICE gathering timed out")), 10000);
+    function check() {
+      if (connection.iceGatheringState === "complete") finish();
+    }
+    function finish(error) {
+      clearTimeout(timer);
+      connection.removeEventListener("icegatheringstatechange", check);
+      if (error) reject(error);
+      else resolve();
+    }
+    connection.addEventListener("icegatheringstatechange", check);
+    check();
+  });
+}
+
+async function answer(ws, sdp) {
+  const connection = new RTCPeerConnection({iceServers: []});
+  peer = connection;
+  connection.ontrack = ({track}) => {
+    if (track.kind === "video" && peer === connection) {
+      video.srcObject = new MediaStream([track]);
+    }
+  };
+  connection.onconnectionstatechange = () => {
+    if (peer !== connection) return;
+    const state = connection.connectionState;
+    connected = state === "connected";
+    status(connected ? "Connected" : "Connecting video");
+    if (state === "failed" || state === "disconnected") ws.close();
+  };
+  await connection.setRemoteDescription({type: "offer", sdp});
+  for (const item of connection.getTransceivers()) {
+    item.direction = item.receiver.track.kind === "video" ? "recvonly" : "inactive";
+  }
+  await connection.setLocalDescription(await connection.createAnswer());
+  await gather(connection);
+  if (socket === ws && ws.readyState === WebSocket.OPEN && peer === connection) {
+    ws.send(JSON.stringify(connection.localDescription));
+  }
+}
+
+function handleText(ws, text) {
+  const message = JSON.parse(text);
+  if (message.type === "offer" && !peer) {
+    status("Connecting video");
+    answer(ws, message.sdp).catch(() => ws.close());
+  } else if (message.type === "paired") {
+    status("Paired · negotiating video");
+  } else if (message.type === "user" || message.type === "assistant") {
+    if (turnEnded) {
+      byId("user").textContent = byId("assistant").textContent = "";
+      turnEnded = false;
+    }
+    const caption = byId(message.type);
+    caption.textContent = (caption.textContent + message.value).slice(-4096);
+    caption.scrollTop = caption.scrollHeight;
+  } else if (message.type === "turn") {
+    turnEnded = true;
+  } else if (message.type === "speaking") {
+    speech(message.value === "true");
+  } else if (message.type === "interrupted") {
+    stopAudio(channels[1]);
+    byId("speaking").textContent = "· INTERRUPTED";
+  } else if (message.type === "ended") {
+    for (const channel of channels) stopAudio(channel);
+    lastFrame = lastAudio = -Infinity;
+    turnEnded = true;
+    speech(false);
+  }
+}
+
+function connect() {
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(scheme + "//" + location.host + "/ws/viewer");
+  socket = ws;
+  ws.binaryType = "arraybuffer";
+  status("Connecting to server");
+  ws.onopen = () => {
+    if (socket !== ws) return;
+    ws.send(pairingCode);
+    status("Waiting for Android publisher");
+  };
+  ws.onmessage = ({data}) => {
+    if (socket !== ws) return;
+    if (typeof data === "string") handleText(ws, data);
+    else playPcm(data);
+  };
+  ws.onclose = ({code}) => {
+    if (socket !== ws) return;
+    socket = undefined;
+    resetMedia();
+    if (code === 4003 || code === 4009) {
+      disconnect();
+      status(code === 4003 ? "Pairing rejected" : "A viewer is already connected");
+    } else if (pairingCode) {
+      status("Disconnected · retrying");
+      retry = setTimeout(connect, 1800);
+    }
+  };
+}
+
+function disconnect() {
+  pairingCode = undefined;
+  clearTimeout(retry);
+  const previous = socket;
+  socket = undefined;
+  previous?.close();
+  resetMedia();
+  byId("connect").textContent = "Connect";
+  byId("code").disabled = false;
+  status("Disconnected");
+}
+
+byId("join").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (pairingCode) { disconnect(); return; }
+  const code = byId("code").value.trim();
+  if (!code) return;
+  pairingCode = code;
+  byId("code").disabled = true;
+  byId("connect").textContent = "Disconnect";
+  await enableAudio().catch(() => {});
+  if (pairingCode === code && !socket) connect();
+});
+byId("mute").onclick = () => {
+  muted = !muted;
+  byId("mute").setAttribute("aria-pressed", muted);
+  byId("mute").textContent = muted ? "Muted" : "Mute";
+  enableAudio().catch(() => {});
+};
+byId("volume").oninput = () => { if (gain && !muted) gain.gain.value = Number(byId("volume").value); };
+byId("fullscreen").onclick = () => {
+  const action = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  action.catch(() => {});
+};
+document.onfullscreenchange = () => {
+  byId("fullscreen").textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+};
+
+function videoFrame() {
+  lastFrame = performance.now();
+  video.requestVideoFrameCallback(videoFrame);
+}
+video.requestVideoFrameCallback(videoFrame);
+function updateDisplay(now) {
+  const hasVideo = connected && now - lastFrame < 1600;
+  video.style.visibility = hasVideo ? "visible" : "hidden";
+  byId("placeholder").hidden = hasVideo;
+  byId("live").hidden = !(hasVideo || connected && now - lastAudio < 700);
+  for (const channel of channels) {
+    let sum = 0;
+    if (audio?.state === "running" && connected) {
+      channel.analyser.getFloatTimeDomainData(channel.samples);
+      for (const sample of channel.samples) sum += sample * sample;
+    }
+    byId(channel.name + "-level").value = sum ? Math.sqrt(sum / channel.samples.length) : 0;
+  }
+  requestAnimationFrame(updateDisplay);
+}
+requestAnimationFrame(updateDisplay);
+</script>
+</body>
+</html>
