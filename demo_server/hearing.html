@@ -1,0 +1,661 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ixi Hearing</title>
+<link id="brand-favicon" rel="icon" type="image/svg+xml">
+<style>
+:root {
+  color-scheme: dark;
+  --background: #101117; --surface: #1C1E28; --surface-secondary: #262833;
+  --accent: #F52AA5; --text-primary: #F5F5FA; --text-secondary: #A6A8B5;
+  --border: #30323D; --success: #75E4A3;
+  font-family: "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  color: var(--text-primary); background: var(--background);
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0 }
+.stage {
+  display: grid; height: 100dvh; min-height: 620px;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: clamp(10px, 1.3vh, 18px); padding: clamp(16px, 2vw, 40px);
+  max-width: 2200px; margin-inline: auto;
+}
+.top, .brand, .connection, .controls, .pairing, .preview-controls { display: flex; align-items: center; gap: 12px }
+.top, .controls { justify-content: space-between }
+.brand { gap: clamp(11px, 1.15vw, 22px) }
+#brand-icon { width: clamp(43px, 3.4vw, 66px); height: auto; flex: none }
+h1,h2,p { margin: 0 }
+h1 { letter-spacing: -.055em; line-height: 1.05; font-size: clamp(30px, 3vw, 57px) }
+.tagline { color: var(--text-secondary); font-size: clamp(13px, 1vw, 20px); margin-top: 5px }
+.connection { justify-content: end; flex-wrap: wrap }
+.badge {
+  display: inline-flex; align-items: center; gap: 9px; border: 1px solid var(--border);
+  font-size: clamp(12px, .9vw, 17px); font-weight: 650; padding: 7px 13px;
+  border-radius: 999px; color: var(--text-secondary); white-space: nowrap;
+}
+.badge::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor }
+.badge[data-connected="true"] { color: var(--success) }
+#preview-badge { color: var(--accent) }
+#connection-detail { font-size: clamp(12px, .9vw, 17px); color: var(--text-secondary) }
+.dashboard { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 7fr); gap: clamp(12px, 1.4vw, 28px); min-height: 0 }
+.panel { border: 1px solid var(--border); background: var(--surface); border-radius: 18px; min-height: 0; min-width: 0 }
+.pov-panel { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: clamp(8px, 1.1vh, 14px); padding: clamp(12px, 1.05vw, 20px) }
+.panel h2 { font-size: clamp(14px, 1.1vw, 22px); letter-spacing: .055em }
+.pov-header, .level-title { display: flex; justify-content: space-between; align-items: center; gap: 8px }
+.pov-header span, .muted, .signal-label, .level-title output { color: var(--text-secondary); font-size: clamp(11px, .88vw, 16px) }
+.video-area { position: relative; min-height: 0; overflow: hidden; border-radius: 13px; background: #0b0d13; display: grid; place-items: center }
+video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.placeholder { position: relative; max-width: 85%; text-align: center; color: var(--text-secondary); line-height: 1.55 }
+.placeholder svg { display: block; margin: 0 auto 10px; color: #77798a }
+#placeholder p { font-size: clamp(12px, .9vw, 17px) }
+.signals { display: grid; gap: 8px }
+#waveform { display: block; width: 100%; height: clamp(31px, 5.3vh, 65px); border-radius: 6px; background: var(--surface-secondary) }
+.level-row { display: grid; gap: 4px }
+meter { appearance: none; width: 100%; height: 7px; accent-color: var(--accent) }
+meter::-webkit-meter-bar { border: 0; background: var(--surface-secondary) }
+meter::-webkit-meter-optimum-value { background: var(--accent) }
+#assistant-level::-webkit-meter-optimum-value { background: var(--success) }
+.results { display: grid; grid-template-rows: minmax(0, 1.1fr) minmax(0, .9fr); gap: clamp(10px, 1.4vh, 20px); min-height: 0 }
+.result-panel { display: flex; flex-direction: column; overflow: hidden; padding: clamp(13px, 1.45vw, 28px); gap: clamp(8px, 1vh, 13px) }
+.result-panel h2 { color: #ff70c2 }
+.subtitle { color: var(--text-secondary); font-size: clamp(13px, .95vw, 18px); margin-top: 4px }
+.result-body { min-height: 0; overflow: auto; flex: 1; scrollbar-color: #53566a var(--surface); padding-right: 6px }
+#summary, #raw-text { white-space: pre-wrap; overflow-wrap: anywhere }
+#summary { font-size: clamp(19px, 1.65vw, 32px); line-height: 1.58 }
+.empty { color: var(--text-secondary); font-size: clamp(14px, 1.1vw, 21px); line-height: 1.55 }
+#raw { margin-top: 14px; color: var(--text-secondary); font-size: clamp(12px, .95vw, 17px) }
+#raw summary { cursor: pointer }
+#raw-text { margin-top: 8px; line-height: 1.5 }
+#questions { display: grid; gap: 8px; list-style: none; padding: 0; margin: 0 }
+#questions li {
+  display: grid; grid-template-columns: 2ch minmax(0, 1fr); align-items: baseline;
+  gap: 13px; padding: clamp(8px, .62vw, 12px) 13px;
+  background: var(--surface-secondary); border: 1px solid var(--border); border-radius: 11px;
+  font-size: clamp(15px, 1.24vw, 24px); line-height: 1.45; overflow-wrap: anywhere;
+}
+.question-number { color: #ff70c2; font: 650 .72em ui-monospace, monospace }
+.progress { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 14px }
+.steps { display: flex; align-items: center; gap: clamp(7px, 1.15vw, 24px); color: var(--text-secondary); font-size: clamp(12px, .95vw, 18px) }
+.steps b { font-weight: 650 }
+.steps .active { color: #ff77c5 }
+#activity { color: var(--text-secondary); font-size: clamp(12px, .88vw, 17px); text-align: right }
+.controls { flex-wrap: wrap; padding-top: 1px }
+.pairing, .preview-controls, .actions { flex-wrap: wrap }
+.actions { display: flex; align-items: center; gap: 10px }
+button, #code, .controls a {
+  border: 1px solid var(--border); background: var(--surface); color: inherit;
+  border-radius: 8px; padding: 7px 12px; font: inherit; font-size: clamp(12px, .9vw, 17px);
+}
+.controls a { text-decoration: none }
+button { cursor: pointer }
+button:disabled { opacity: .45; cursor: default }
+[data-preview][aria-pressed="true"] { border-color: var(--accent); color: #ff77c5 }
+button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
+#connect { background: #9f1d69; border-color: #a53178 }
+#code { width: min(21vw, 220px); min-width: 120px }
+.volume { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: clamp(12px, .9vw, 17px) }
+#volume { width: clamp(55px, 7vw, 125px); accent-color: var(--accent) }
+@media (max-width: 760px) {
+  .stage { height: auto; min-height: 100dvh }
+  .dashboard { grid-template-columns: 1fr }
+  .pov-panel { grid-template-rows: auto 240px auto }
+  .results { grid-template-rows: minmax(190px, auto) minmax(140px, auto) }
+  .result-body { max-height: 45vh }
+  .connection { flex-direction: column; align-items: end; gap: 4px }
+  .progress { flex-wrap: wrap }
+}
+</style>
+</head>
+<body>
+<div class="stage">
+  <header class="top">
+    <div class="brand">
+      <svg id="brand-icon" xmlns="http://www.w3.org/2000/svg" viewBox="14 14 80 80" aria-hidden="true">
+        <rect x="14" y="14" width="80" height="80" rx="18" fill="#fff"/>
+        <defs>
+          <linearGradient id="brand-0" gradientUnits="userSpaceOnUse" x1="54" y1="39" x2="54" y2="69"><stop stop-color="#9248F5"/><stop offset="1" stop-color="#9248F5"/></linearGradient>
+          <linearGradient id="brand-1" gradientUnits="userSpaceOnUse" x1="54" y1="39" x2="54" y2="69"><stop stop-color="#9248F5"/><stop offset="1" stop-color="#FF27D9"/></linearGradient>
+          <linearGradient id="brand-2" gradientUnits="userSpaceOnUse" x1="54" y1="39" x2="54" y2="69"><stop stop-color="#9248F5"/><stop offset="1" stop-color="#FF27D9"/></linearGradient>
+          <linearGradient id="brand-3" gradientUnits="userSpaceOnUse" x1="79" y1="42" x2="62" y2="64"><stop stop-color="#6613DD"/><stop offset="1" stop-color="#A35CF8"/></linearGradient>
+          <linearGradient id="brand-4" gradientUnits="userSpaceOnUse" x1="59" y1="45" x2="82" y2="48"><stop stop-color="#FF27D9"/><stop offset="1" stop-color="#AA25F1"/></linearGradient>
+          <linearGradient id="brand-5" gradientUnits="userSpaceOnUse" x1="83" y1="49" x2="77" y2="67"><stop stop-color="#AF25F1"/><stop offset="1" stop-color="#FF27D9"/></linearGradient>
+          <linearGradient id="brand-7" gradientUnits="userSpaceOnUse" x1="63" y1="54" x2="79" y2="54"><stop stop-color="#9248F5"/><stop offset="1" stop-color="#FF27D9"/></linearGradient>
+        </defs>
+        <path fill="url(#brand-0)" d="M22.1,43 a3.4,3.4 0,1 0,6.8,0 a3.4,3.4 0,1 0,-6.8,0 Z M47.6,43 a3.4,3.4 0,1 0,6.8,0 a3.4,3.4 0,1 0,-6.8,0 Z"/>
+        <path fill="url(#brand-1)" d="M25.5,48 A3.2,3.2 0,0 1,28.700000000000003,51.2 V62.8 A3.2,3.2 0,0 1,22.3,62.8 V51.2 A3.2,3.2 0,0 1,25.5,48 Z M51,48 A3.2,3.2 0,0 1,54.199999999999996,51.2 V62.8 A3.2,3.2 0,0 1,47.8,62.8 V51.2 A3.2,3.2 0,0 1,51,48 Z"/>
+        <path fill="url(#brand-2)" d="M30.8,49.4 C32.2,48 34.1,48 35.4,49.5 L37.1,51.5 Q38.3,52.7 39.7,51.5 L41.4,49.5 C42.7,48 44.7,48 46,49.4 C47.3,50.8 47,52.6 45.6,53.8 L44,55.2 Q42.3,56.8 44,58.6 L45.6,60 C47,61.3 47.3,63.3 46,64.6 C44.5,66 42.7,65.9 41.4,64.5 L39.8,62.6 Q38.4,61 37,62.6 L35.4,64.5 C34.1,66 32.2,65.9 30.8,64.6 C29.5,63.3 29.7,61.3 31.2,60 L32.8,58.6 Q34.6,57 32.8,55.2 L31.2,53.8 C29.7,52.5 29.5,50.8 30.8,49.4 Z"/>
+        <path fill="url(#brand-3)" d="M71,39 C80,39 86,45 86,53.5 C86,62 79.5,68 71,68 C62,68 56,62 56,53.5 C56,45 63,39 71,39 Z"/>
+        <path fill="url(#brand-4)" d="M60,44 C64,38 73,37 79,41 C82,43 84,46 85,49 C79,41 69,42 64,48 C60,53 61,59 66,63 C59,59 56,51 60,44 Z"/>
+        <path fill="url(#brand-5)" d="M82,47 C88,55 81,67 74,68 C67,70 61,66 58,61 C64,66 74,65 79,59 C83,55 83,51 82,47 Z"/>
+        <path fill="#FFFFFF" d="M61.5,53.5 a9.5,9 0,1 0,19,0 a9.5,9 0,1 0,-19,0 Z"/>
+        <path fill="url(#brand-7)" d="M63.425,52.3 A0.625,0.625 0,0 1,64.05,52.925 V54.074999999999996 A0.625,0.625 0,0 1,62.8,54.074999999999996 V52.925 A0.625,0.625 0,0 1,63.425,52.3 Z M65.27499999999999,51.1 A0.625,0.625 0,0 1,65.89999999999999,51.725 V55.275 A0.625,0.625 0,0 1,64.64999999999999,55.275 V51.725 A0.625,0.625 0,0 1,65.27499999999999,51.1 Z M67.125,49.45 A0.625,0.625 0,0 1,67.75,50.075 V56.925000000000004 A0.625,0.625 0,0 1,66.5,56.925000000000004 V50.075 A0.625,0.625 0,0 1,67.125,49.45 Z M68.975,51.1 A0.625,0.625 0,0 1,69.6,51.725 V55.275 A0.625,0.625 0,0 1,68.35,55.275 V51.725 A0.625,0.625 0,0 1,68.975,51.1 Z M70.825,52.4 A0.625,0.625 0,0 1,71.45,53.025 V53.975 A0.625,0.625 0,0 1,70.2,53.975 V53.025 A0.625,0.625 0,0 1,70.825,52.4 Z M72.675,51.1 A0.625,0.625 0,0 1,73.3,51.725 V55.275 A0.625,0.625 0,0 1,72.05,55.275 V51.725 A0.625,0.625 0,0 1,72.675,51.1 Z M74.525,49.45 A0.625,0.625 0,0 1,75.15,50.075 V56.925000000000004 A0.625,0.625 0,0 1,73.9,56.925000000000004 V50.075 A0.625,0.625 0,0 1,74.525,49.45 Z M76.375,51.1 A0.625,0.625 0,0 1,77,51.725 V55.275 A0.625,0.625 0,0 1,75.75,55.275 V51.725 A0.625,0.625 0,0 1,76.375,51.1 Z M78.225,52.3 A0.625,0.625 0,0 1,78.85,52.925 V54.074999999999996 A0.625,0.625 0,0 1,77.6,54.074999999999996 V52.925 A0.625,0.625 0,0 1,78.225,52.3 Z"/>
+      </svg>
+      <div><h1>ixi Hearing</h1><p class="tagline">Intelligent Listening Agent</p></div>
+    </div>
+    <div class="connection">
+      <span id="preview-badge" class="badge" hidden>PREVIEW</span>
+      <span id="status" class="badge" role="status">Disconnected</span>
+      <span id="connection-detail"></span>
+    </div>
+  </header>
+  <main class="dashboard">
+    <section class="panel pov-panel" aria-labelledby="pov-heading">
+      <header class="pov-header"><h2 id="pov-heading">Glasses POV</h2><span>Ray-Ban Gen 2</span></header>
+      <div class="video-area">
+        <video id="pov" autoplay muted playsinline aria-label="Glasses POV video"></video>
+        <div class="placeholder" id="placeholder">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+            <rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/>
+          </svg>
+          <p id="video-message">카메라 영상 대기 중</p>
+        </div>
+      </div>
+      <div class="signals">
+        <div class="level-title"><span class="signal-label">Mic Waveform</span><output id="mic-rms">—</output></div>
+        <canvas id="waveform" aria-label="Microphone PCM waveform"></canvas>
+        <div class="level-row">
+          <div class="level-title"><span class="signal-label">Mic level</span><output id="user-db">—</output></div>
+          <meter id="user-level" aria-label="Microphone level" min="0" max="1" value="0"></meter>
+        </div>
+        <div class="level-row">
+          <div class="level-title"><span class="signal-label">AI output level</span><output id="assistant-db">—</output></div>
+          <meter id="assistant-level" aria-label="AI output level" min="0" max="1" value="0"></meter>
+        </div>
+      </div>
+    </section>
+    <div class="results">
+      <section class="panel result-panel" aria-labelledby="summary-heading">
+        <header><h2 id="summary-heading">INTELLIGENT SUMMARY</h2><p class="subtitle">AI 요약 통역</p></header>
+        <div class="result-body" id="summary-body" tabindex="0">
+          <p class="empty" id="summary-empty">AI 응답을 기다리는 중입니다.</p>
+          <p id="summary" hidden></p>
+          <details id="raw" hidden><summary>전체 AI 출력 보기</summary><p id="raw-text"></p></details>
+        </div>
+      </section>
+      <section class="panel result-panel" aria-labelledby="questions-heading">
+        <header><h2 id="questions-heading">QUESTION INTELLIGENCE</h2><p class="subtitle">AI 추천 질문</p></header>
+        <div class="result-body" tabindex="0">
+          <p class="empty" id="questions-empty">AI 응답을 기다리는 중입니다.</p>
+          <ol id="questions" aria-label="AI recommended questions"></ol>
+        </div>
+      </section>
+    </div>
+  </main>
+  <section class="panel progress" aria-label="Listening workflow">
+    <div class="steps"><b id="step-listen">Listen</b><span aria-hidden="true">→</span>
+      <b id="step-understand">Understand</b><span aria-hidden="true">→</span>
+      <b id="step-summarize">Summarize</b><span aria-hidden="true">→</span><b id="step-question">Question</b>
+    </div>
+    <output id="activity" aria-live="polite">Disconnected</output>
+  </section>
+  <footer class="controls">
+    <form id="join" class="pairing">
+      <input id="code" type="text" aria-label="Android pairing code" placeholder="Code from Android" required autocomplete="off" spellcheck="false">
+      <button type="submit" id="connect">Connect</button>
+    </form>
+    <div id="preview-controls" class="preview-controls" hidden>
+      <button type="button" data-preview="listening">Listening</button>
+      <button type="button" data-preview="understanding">Understanding</button>
+      <button type="button" data-preview="result">Result</button>
+    </div>
+    <div class="actions">
+      <button type="button" id="clear" disabled>Clear Results</button>
+      <button type="button" id="mute" aria-pressed="true">Muted</button>
+      <label class="volume">Volume <input id="volume" type="range" min="0" max="1" step=".01" value=".5"></label>
+      <button type="button" id="fullscreen">Fullscreen</button>
+      <a id="mode-link" href="?preview=1">Preview</a>
+      <a href="/">Original demo</a>
+    </div>
+  </footer>
+</div>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const video = byId("pov");
+const preview = new URLSearchParams(location.search).get("preview") === "1";
+byId("brand-favicon").href = "data:image/svg+xml," +
+    encodeURIComponent(new XMLSerializer().serializeToString(byId("brand-icon")));
+const channels = [
+  { name: "user", rate: 16000, next: 0, sources: new Set(), last: -Infinity, rms: 0 },
+  { name: "assistant", rate: 24000, next: 0, sources: new Set(), last: -Infinity, rms: 0 },
+];
+let socket, peer, audio, gain, retry, pairingCode;
+let lastFrame = -Infinity;
+let connected = false, muted = true, speaking = false, interrupted = false;
+let rawText = "", turnEnded = false, responseGenerated = false, waveform = null;
+let previewScene = "listening";
+const AUDIO_PREROLL = .14;
+const AUDIO_MAX_LEAD = .55;
+
+function connectionStatus(label, detail = "") {
+  byId("status").textContent = label;
+  byId("status").dataset.connected = String(connected);
+  byId("connection-detail").textContent = detail;
+}
+
+function enableAudio() {
+  if (!audio) {
+    audio = new AudioContext();
+    gain = audio.createGain();
+    gain.connect(audio.destination);
+  }
+  gain.gain.value = muted ? 0 : Number(byId("volume").value);
+  return audio.resume();
+}
+
+function stopAudio(channel) {
+  for (const node of channel.sources) {
+    node.stop();
+    node.disconnect();
+  }
+  channel.sources.clear();
+  channel.next = 0;
+}
+
+function playPcm(data) {
+  if (!connected || data.byteLength < 3 || data.byteLength % 2 !== 1) return;
+  const packet = new DataView(data);
+  const channel = channels[packet.getUint8(0)];
+  if (!channel) return;
+  const samples = new Float32Array((packet.byteLength - 1) / 2);
+  let squares = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const value = packet.getInt16(1 + 2 * i, true) / 32768;
+    samples[i] = value;
+    squares += value * value;
+  }
+  channel.rms = Math.sqrt(squares / samples.length);
+  channel.last = performance.now();
+  if (channel === channels[0]) waveform = samples;
+
+  if (!audio || audio.state !== "running") return;
+  const now = audio.currentTime;
+  const start = channel.next > now ? channel.next : now + AUDIO_PREROLL;
+  if (start > now + AUDIO_MAX_LEAD) return;
+  const buffer = audio.createBuffer(1, samples.length, channel.rate);
+  buffer.copyToChannel(samples, 0);
+  const node = audio.createBufferSource();
+  channel.sources.add(node);
+  node.buffer = buffer;
+  node.connect(gain);
+  node.onended = () => {
+    channel.sources.delete(node);
+    node.disconnect();
+  };
+  node.start(start);
+  channel.next = start + buffer.duration;
+}
+
+const QUESTION_CUE = /(?:(?:다음은\s*)?(?:후속\s*질문|추천\s*질문|이어서\s*(?:물어볼|질문할)\s*(?:만한\s*)?질문|질문을?\s*(?:세\s*가지|3개)\s*제안)|(?:here are\s+)?(?:(?:three|3)\s+)?(?:(?:suggested |recommended )?follow[- ]?up questions|questions you (?:could|can|might) ask)|preguntas (?:de seguimiento|sugeridas|recomendadas)|questions (?:de suivi|suggérées|recommandées)|(?:empfohlene |mögliche )?(?:Anschlussfragen|Rückfragen)|(?:追加|関連|おすすめの)質問|(?:推荐|建議|建议|后续|後續)(?:的)?(?:问题|問題)|câu hỏi (?:gợi ý|tiếp theo))/giu;
+const ITEM_PREFIX = /^\s*(?:[-–—•]\s*|(?:[1-3１-３][.)、．]|[①②③])\s*|(?:first|second|third|one|two|three|primera|segunda|tercera|첫째|둘째|셋째|첫\s*번째|두\s*번째|세\s*번째|一つ目|二つ目|三つ目|第[一二三]个)[,.:、：\s]+\s*)/iu;
+const QUESTION_END = /[?？؟]$/u;
+const SPOKEN_QUESTION_END = /(?:나요|인가요|까요|습니까|か|吗|嗎|呢)[。.]?$/u;
+
+function questionItems(text, explicit) {
+  const block = text.trim();
+  if (!block) return [];
+  let items = block.match(/[^?？؟]+[?？؟]/gu) || [];
+  if (items.join("").trim() !== block) {
+    if (!explicit) return [];
+    items = block.split(/\n+|\s+(?=[1-3１-３][.)、．]\s*)/u);
+  }
+  if (items.length === 0 || items.length > 3) return [];
+  const questions = items.map(item => item.replace(ITEM_PREFIX, "").trim());
+  if (questions.some(item => !item || /[.!。！]\s+\S/u.test(item) ||
+      !(QUESTION_END.test(item) || explicit && SPOKEN_QUESTION_END.test(item)))) return [];
+  return questions;
+}
+
+function splitResponse(text) {
+  for (const marker of [...text.matchAll(QUESTION_CUE)].reverse()) {
+    const summary = text.slice(0, marker.index).trim();
+    if (!summary) continue;
+    const tail = text.slice(marker.index + marker[0].length);
+    const separator = /^(?:[^:：.!?。！？؟\n]{0,72}[:：.。\n]\s*|\s+)/u.exec(tail);
+    for (const block of [tail.replace(/^[\s:：.。]+/u, ""), separator && tail.slice(separator[0].length)]) {
+      if (!block) continue;
+      const questions = questionItems(block, true);
+      if (questions.length) return { summary, questions };
+    }
+  }
+
+  const numbering = [...text.matchAll(/(?:^|\s)([1-3１-３])[.)、．]\s*/gu)];
+  const first = numbering.slice(-3);
+  if (first.length >= 2 && first.length <= 3 &&
+      first.every((item, index) => item[1].normalize("NFKC") === String(index + 1))) {
+    const summary = text.slice(0, first[0].index).trim();
+    const questions = questionItems(text.slice(first[0].index), false);
+    if (summary && questions.length === first.length) return { summary, questions };
+  }
+  return { summary: text, questions: [] };
+}
+
+function renderResults(parseQuestions = turnEnded) {
+  const {summary, questions} = parseQuestions ? splitResponse(rawText) : {summary: rawText, questions: []};
+  const hasText = rawText.trim().length > 0;
+  byId("summary").textContent = summary;
+  byId("summary").hidden = !hasText;
+  byId("summary-empty").hidden = hasText;
+  byId("raw").hidden = questions.length === 0;
+  byId("raw-text").textContent = questions.length ? rawText : "";
+  byId("questions").replaceChildren(...questions.map((question, i) => {
+    const item = document.createElement("li");
+    const number = document.createElement("span");
+    number.className = "question-number";
+    number.textContent = String(i + 1).padStart(2, "0");
+    const label = document.createElement("span");
+    label.textContent = question;
+    item.append(number, label);
+    return item;
+  }));
+  const fallback = byId("questions-empty");
+  fallback.hidden = questions.length > 0;
+  fallback.textContent = !hasText ? "AI 응답을 기다리는 중입니다."
+      : parseQuestions ? "AI 출력에서 추천 질문을 구분하지 못했습니다."
+      : "AI 응답 수신이 끝나면 추천 질문을 확인합니다.";
+  byId("clear").disabled = !hasText;
+}
+
+function resetMedia() {
+  connected = false;
+  const previous = peer;
+  peer = undefined;
+  previous?.close();
+  video.srcObject = null;
+  lastFrame = -Infinity;
+  waveform = null;
+  for (const channel of channels) {
+    stopAudio(channel);
+    channel.last = -Infinity;
+  }
+  speaking = interrupted = responseGenerated = false;
+  turnEnded = true;
+  if (rawText) renderResults(true);
+}
+
+function gather(connection) {
+  if (connection.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(new Error("ICE gathering timed out")), 10000);
+    function check() {
+      if (connection.iceGatheringState === "complete") finish();
+    }
+    function finish(error) {
+      clearTimeout(timer);
+      connection.removeEventListener("icegatheringstatechange", check);
+      if (error) reject(error);
+      else resolve();
+    }
+    connection.addEventListener("icegatheringstatechange", check);
+    check();
+  });
+}
+
+async function answer(ws, sdp) {
+  const connection = new RTCPeerConnection({iceServers: []});
+  peer = connection;
+  connection.ontrack = ({track}) => {
+    if (track.kind === "video" && peer === connection) {
+      video.srcObject = new MediaStream([track]);
+    }
+  };
+  connection.onconnectionstatechange = () => {
+    if (peer !== connection) return;
+    const state = connection.connectionState;
+    connected = state === "connected";
+    connectionStatus(connected ? "Connected" : "Connecting video");
+    if (state === "failed" || state === "disconnected") ws.close();
+  };
+  await connection.setRemoteDescription({type: "offer", sdp});
+  for (const item of connection.getTransceivers()) {
+    item.direction = item.receiver.track.kind === "video" ? "recvonly" : "inactive";
+  }
+  await connection.setLocalDescription(await connection.createAnswer());
+  await gather(connection);
+  if (socket === ws && ws.readyState === WebSocket.OPEN && peer === connection) {
+    ws.send(JSON.stringify(connection.localDescription));
+  }
+}
+
+function handleText(ws, text) {
+  let message;
+  try { message = JSON.parse(text); } catch { return; }
+  if (!message || typeof message !== "object") return;
+  switch (message.type) {
+    case "offer":
+      if (!peer && typeof message.sdp === "string") {
+        connectionStatus("Connecting", "Negotiating WebRTC");
+        answer(ws, message.sdp).catch(() => ws.close());
+      }
+      break;
+    case "paired":
+      connectionStatus("Connecting", "Paired · negotiating video");
+      break;
+    case "user":
+      interrupted = false;
+      break;
+    case "assistant":
+      if (typeof message.value !== "string") break;
+      if (turnEnded) rawText = "";
+      turnEnded = responseGenerated = interrupted = false;
+      rawText += message.value;
+      renderResults(false);
+      break;
+    case "speaking":
+      speaking = message.value === "true";
+      if (speaking) interrupted = false;
+      break;
+    case "turn":
+      if (!turnEnded) responseGenerated = !interrupted && rawText.trim().length > 0;
+      turnEnded = true;
+      renderResults();
+      break;
+    case "interrupted":
+      stopAudio(channels[1]);
+      speaking = responseGenerated = false;
+      interrupted = true;
+      break;
+    case "ended":
+      for (const channel of channels) {
+        stopAudio(channel);
+        channel.last = -Infinity;
+      }
+      lastFrame = -Infinity;
+      waveform = null;
+      turnEnded = true;
+      speaking = interrupted = false;
+      renderResults();
+      break;
+  }
+}
+
+function connect() {
+  if (preview) return;
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(scheme + "//" + location.host + "/ws/viewer");
+  socket = ws;
+  ws.binaryType = "arraybuffer";
+  connectionStatus("Connecting to server");
+  ws.onopen = () => {
+    if (socket !== ws) return;
+    ws.send(pairingCode);
+    connectionStatus("Waiting for Android publisher");
+  };
+  ws.onmessage = ({data}) => {
+    if (socket !== ws) return;
+    if (typeof data === "string") handleText(ws, data);
+    else playPcm(data);
+  };
+  ws.onclose = ({code}) => {
+    if (socket !== ws) return;
+    socket = undefined;
+    resetMedia();
+    if (code === 4003 || code === 4009) {
+      disconnect();
+      connectionStatus(code === 4003 ? "Check the code shown on Android" : "A viewer is already connected");
+    } else if (pairingCode) {
+      connectionStatus(code === 4004 ? "Waiting for Android mirroring" : "Disconnected · retrying");
+      retry = setTimeout(connect, 1800);
+    }
+  };
+}
+
+function disconnect() {
+  pairingCode = undefined;
+  clearTimeout(retry);
+  const previous = socket;
+  socket = undefined;
+  previous?.close();
+  resetMedia();
+  byId("connect").textContent = "Connect";
+  byId("code").disabled = false;
+  connectionStatus("Disconnected");
+}
+
+byId("join").addEventListener("submit", async event => {
+  event.preventDefault();
+  if (preview) return;
+  if (pairingCode) { disconnect(); return; }
+  const code = byId("code").value.trim();
+  if (!code) return;
+  pairingCode = code;
+  byId("code").disabled = true;
+  byId("connect").textContent = "Disconnect";
+  await enableAudio().catch(() => {});
+  if (pairingCode === code && !socket) connect();
+});
+byId("mute").onclick = () => {
+  muted = !muted;
+  byId("mute").setAttribute("aria-pressed", muted);
+  byId("mute").textContent = muted ? "Muted" : "Mute";
+  enableAudio().catch(() => {});
+};
+byId("volume").oninput = () => { if (gain && !muted) gain.gain.value = Number(byId("volume").value); };
+byId("fullscreen").onclick = () => {
+  const action = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
+  action.catch(() => {});
+};
+document.onfullscreenchange = () => {
+  byId("fullscreen").textContent = document.fullscreenElement ? "Exit fullscreen" : "Fullscreen";
+};
+
+function setText(id, value) {
+  const item = byId(id);
+  if (item.textContent !== value) item.textContent = value;
+}
+
+const canvas = byId("waveform");
+const paint = canvas.getContext("2d");
+function drawWaveform(samples) {
+  const width = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
+  const height = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  paint.clearRect(0, 0, width, height);
+  paint.strokeStyle = samples ? "#F52AA5" : "#454856";
+  paint.lineWidth = Math.max(1, devicePixelRatio);
+  paint.beginPath();
+  if (samples) {
+    for (let x = 0; x < width; x++) {
+      const y = (1 - samples[Math.floor(x * samples.length / width)]) * height / 2;
+      if (x === 0) paint.moveTo(x, y); else paint.lineTo(x, y);
+    }
+  } else {
+    paint.moveTo(0, height / 2);
+    paint.lineTo(width, height / 2);
+  }
+  paint.stroke();
+}
+
+const steps = ["listen", "understand", "summarize", "question"];
+function showActivity(label, step) {
+  setText("activity", label);
+  for (const item of steps) byId("step-" + item).classList.toggle("active", item === step);
+}
+
+function updateDisplay(now) {
+  const micFresh = connected && now - channels[0].last < 650;
+  const aiFresh = connected && now - channels[1].last < 650;
+  const hasVideo = connected && now - lastFrame < 1600;
+  video.style.visibility = hasVideo ? "visible" : "hidden";
+  byId("placeholder").hidden = hasVideo;
+  if (!preview) {
+    if (!connected) showActivity("Disconnected", "");
+    else if (interrupted) showActivity("Interrupted", "");
+    else if (speaking || aiFresh) showActivity("Speaking", "summarize");
+    else if (!turnEnded && rawText) showActivity("Receiving AI Response", "summarize");
+    else if (micFresh) showActivity("Receiving Audio", "listen");
+    else if (responseGenerated) showActivity("Response Generated", byId("questions").children.length ? "question" : "summarize");
+    else showActivity("Connected", "");
+  }
+  drawWaveform(micFresh ? waveform : null);
+  setText("mic-rms", micFresh ? "RMS " + channels[0].rms.toFixed(3) : "—");
+  for (const channel of channels) {
+    const fresh = channel === channels[0] ? micFresh : aiFresh;
+    const db = channel.rms > 0 ? 20 * Math.log10(channel.rms) : -Infinity;
+    byId(channel.name + "-level").value = fresh ? Math.max(0, (db + 60) / 60) : 0;
+    setText(channel.name + "-db", fresh ? (Number.isFinite(db) ? db.toFixed(1) : "−∞") + " dBFS" : "—");
+  }
+  if (preview && previewScene === "listening") {
+    const sample = Float32Array.from({length: 320}, (_, i) =>
+        Math.sin(i * .19 + now * .008) * Math.sin(i * .033 + now * .002) * .38);
+    drawWaveform(sample);
+    byId("user-level").value = .65;
+    setText("mic-rms", "Preview sample");
+  }
+  requestAnimationFrame(updateDisplay);
+}
+
+video.requestVideoFrameCallback(function onFrame() {
+  if (video.srcObject) lastFrame = performance.now();
+  video.requestVideoFrameCallback(onFrame);
+});
+
+function setPreview(scene) {
+  previewScene = scene;
+  for (const button of document.querySelectorAll("[data-preview]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.preview === scene));
+  }
+  if (scene === "result") {
+    rawText = "발표자는 시끄러운 전시장에서 안경으로 제품 설명을 듣는 사용 사례를 소개했습니다. " +
+        "데모는 원문 음성을 받아 핵심 내용을 한국어로 설명하고, 그다음 확인할 만한 질문을 제안합니다.\n\n" +
+        "추천 질문:\n1. 시연에서 어떤 제품을 설명했나요?\n2. 전시장 소음은 어떤 상황에서 문제가 되나요?\n3. 요약 다음에 어떤 정보를 확인할 수 있나요?";
+  } else rawText = "";
+  turnEnded = scene === "result";
+  renderResults();
+  const label = {listening: "Listening", understanding: "Understanding", result: "Response Generated"};
+  const step = {listening: "listen", understanding: "understand", result: "question"};
+  showActivity(label[scene], step[scene]);
+  byId("summary-empty").textContent = scene === "understanding" ? "분석 중 화면 예시입니다." : "AI 응답을 기다리는 중입니다.";
+}
+
+if (preview) {
+  byId("preview-badge").hidden = false;
+  byId("status").hidden = true;
+  byId("preview-controls").hidden = false;
+  byId("join").hidden = true;
+  byId("mute").disabled = byId("volume").disabled = true;
+  byId("mode-link").href = "/hearing";
+  byId("mode-link").textContent = "Live dashboard";
+  byId("video-message").textContent = "Glasses POV · preview";
+  connectionStatus("Preview", "실제 기기와 연결하지 않은 화면입니다.");
+  for (const button of document.querySelectorAll("[data-preview]")) {
+    button.onclick = () => setPreview(button.dataset.preview);
+  }
+  setPreview("listening");
+}
+
+byId("clear").onclick = () => {
+  rawText = "";
+  responseGenerated = false;
+  renderResults();
+};
+requestAnimationFrame(updateDisplay);
+</script>
+</body>
+</html>
