@@ -3,6 +3,7 @@ package com.keonyrus.tupovision
 import android.content.Context
 import android.os.SystemClock
 import com.meta.wearable.dat.camera.types.VideoFrame as DatFrame
+import java.security.SecureRandom
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -38,6 +39,8 @@ import org.webrtc.VideoTrack
 internal object DemoPublisher {
   private val state = MutableStateFlow("Disabled")
   val status = state.asStateFlow()
+  private val code = MutableStateFlow<String?>(null)
+  val pairingCode = code.asStateFlow()
   private val worker by lazy { Executors.newSingleThreadScheduledExecutor() }
   private val client by lazy {
     OkHttpClient.Builder().followRedirects(false).pingInterval(15, TimeUnit.SECONDS).build()
@@ -45,21 +48,40 @@ internal object DemoPublisher {
   private val epochs = AtomicLong()
   @Volatile private var active: Session? = null
 
-  fun start(context: Context, address: String, code: String) {
+  fun savedAddress(context: Context): String =
+      context.getSharedPreferences("demo_mirroring", Context.MODE_PRIVATE)
+          .getString("address", "").orEmpty()
+
+  fun saveAddress(context: Context, address: String) {
+    context.getSharedPreferences("demo_mirroring", Context.MODE_PRIVATE)
+        .edit().putString("address", address).apply()
+  }
+
+  fun start(context: Context, address: String) {
     stop()
     val value = address.trim()
-    val url = (if ("://" in value) value else "http://$value").toHttpUrlOrNull()
+    val url = when {
+      "://" in value -> value
+      ":" in value -> "http://$value"
+      else -> "http://$value:8765"
+    }.toHttpUrlOrNull()
     if (url == null || url.username.isNotEmpty() || url.password.isNotEmpty() ||
-        (!url.isHttps && !isLocalAddress(url.host)) || !code.matches(Regex("[A-Za-z0-9_-]{16,64}"))) {
-      state.value = "Enter a private IPv4 address or HTTPS URL and the server pairing code"
+        (!url.isHttps && !isLocalAddress(url.host))) {
+      state.value = "Enter a private IPv4 address or HTTPS URL"
       return
+    }
+    val random = SecureRandom()
+    val alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+    val sessionCode = buildString(10) {
+      repeat(10) { append(alphabet[random.nextInt(alphabet.length)]) }
     }
     val session = Session(
         context.applicationContext,
         Request.Builder().url(url.newBuilder().encodedPath("/ws/publisher").query(null).build())
-            .header("Authorization", "Bearer $code").build(),
+            .header("Authorization", "Bearer $sessionCode").build(),
     )
     active = session
+    code.value = sessionCode
     session.update("Connecting")
     worker.execute { session.connect() }
   }
@@ -74,6 +96,7 @@ internal object DemoPublisher {
   fun stop() {
     val session = active
     active = null
+    code.value = null
     state.value = "Disabled"
     if (session != null) worker.execute { session.dispose() }
   }
@@ -190,7 +213,7 @@ internal object DemoPublisher {
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dispatch(webSocket) {
           if (response?.code in listOf(401, 403)) {
             dispose()
-            update("Pairing rejected · check the code")
+            update("Publisher rejected · check the demo server version")
           } else retry("Server unavailable · retrying")
         }
       })

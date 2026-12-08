@@ -39,6 +39,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -231,6 +232,15 @@ private fun ConversationSection(
     ) {
       Text(if (state.running) "Stop" else "Start conversation")
     }
+    if (state.summaryRecording) {
+      Text("Listening for a summary · ends after 6 seconds of quiet")
+      OutlinedButton(
+          onClick = Engine::summarizeRecording,
+          enabled = state.phase == Phase.LISTENING,
+      ) { Text("Finish and summarize") }
+    }
+    if (state.summaryInProgress) Text("Preparing or playing summary")
+    if (state.summaryText.isNotBlank()) Text("Summary: ${state.summaryText}")
     SettingSwitch(
         title = "Glasses camera",
         subtitle = "On by default. Turn off to continue with voice only.",
@@ -352,21 +362,12 @@ private fun AssistantSection(state: UiState, onGrantToolPermissions: (Array<Stri
           }
         }
       }
-      InterpreterSettings(state)
-      if (!state.interpreterEnabled) {
-        OutlinedButton(
-            onClick = {
-              onGrantToolPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE))
-            },
-        ) { Text("Allow voice calling") }
-        OutlinedButton(
-            onClick = {
-              onGrantToolPermissions(arrayOf(
-                  Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
-              ))
-            },
-        ) { Text("Allow location for nearby search") }
-      }
+      SummarySettings(state)
+      OutlinedButton(
+          onClick = {
+            onGrantToolPermissions(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.CALL_PHONE))
+          },
+      ) { Text("Allow voice calling") }
       StatusLine(state.geminiKeySet, "Gemini API key saved on this phone")
       if (state.geminiKeySet) {
         TextButton(onClick = { Engine.clearGeminiKey() }) { Text("Delete key") }
@@ -397,78 +398,55 @@ private fun AssistantSection(state: UiState, onGrantToolPermissions: (Array<Stri
         )
       }
     }
+    OutlinedButton(
+        onClick = {
+          onGrantToolPermissions(arrayOf(
+              Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION,
+          ))
+        },
+    ) { Text("Allow location for assistant context") }
   }
 }
 
 @Composable
-private fun InterpreterSettings(state: UiState) {
+private fun SummarySettings(state: UiState) {
   SettingSwitch(
-      title = "Interpreter mode",
-      subtitle = "Two-way interpretation uses the phone microphone and speaker.",
-      checked = state.interpreterEnabled,
+      title = "Listen first, then summarize",
+      subtitle = "Record up to 1 minute, then send the recording to Gemini Live for one spoken summary.",
+      checked = state.summaryEnabled,
       enabled = !state.running,
-      onChange = Engine::setInterpreterEnabled,
+      onChange = Engine::setSummaryEnabled,
   )
-  if (state.interpreterEnabled) {
-    val first = state.interpreterFirstLanguage
-    val second = state.interpreterSecondLanguage
-    val autoDetect = state.interpreterToMyLanguageOnly
-    SettingSwitch(
-        title = "Translate any language into my language",
-        subtitle = "Detects the spoken language and plays the translation through the glasses.",
-        checked = autoDetect,
-        enabled = !state.running,
-        onChange = Engine::setInterpreterToMyLanguageOnly,
-    )
-    InterpreterLanguageMenu("My language", first, second.takeUnless { autoDetect }, !state.running) {
-      Engine.setInterpreterLanguages(it, if (it == second) first else second)
-    }
-    if (autoDetect) {
-      SettingSwitch(
-          title = "Use phone microphone",
-          subtitle = "Prefer the phone mic and play translations through the glasses.",
-          checked = state.interpreterPhoneMic,
-          enabled = !state.running,
-          onChange = Engine::setInterpreterPhoneMic,
-      )
-    }
-    if (!autoDetect) {
-      InterpreterLanguageMenu("Other language", second, first, !state.running) {
-        Engine.setInterpreterLanguages(first, it)
-      }
-    }
-  }
-}
+  if (!state.summaryEnabled) return
 
-private val InterpreterLanguages =
-    listOf("Korean", "English", "Japanese", "Mandarin Chinese", "Spanish", "French", "German", "Vietnamese")
-
-@Composable
-private fun InterpreterLanguageMenu(
-    label: String,
-    selected: String,
-    otherLanguage: String?,
-    enabled: Boolean,
-    onSelect: (String) -> Unit,
-) {
   var expanded by remember { mutableStateOf(false) }
   Box {
-    OutlinedButton(onClick = { expanded = true }, enabled = enabled) {
-      Text("$label: $selected")
+    OutlinedButton(onClick = { expanded = true }, enabled = !state.running) {
+      Text("Summary language: ${state.summaryLanguage}")
     }
-    DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
-      InterpreterLanguages.filter { it != otherLanguage }.forEach { language ->
+    DropdownMenu(expanded = expanded && !state.running, onDismissRequest = { expanded = false }) {
+      SummaryLanguages.forEach { language ->
         DropdownMenuItem(
             text = { Text(language) },
             onClick = {
-              onSelect(language)
+              Engine.setSummaryLanguage(language)
               expanded = false
             },
         )
       }
     }
   }
+  SettingSwitch(
+      title = "Use phone microphone",
+      subtitle = "Record with the phone microphone and play the summary through the glasses.",
+      checked = state.summaryPhoneMic,
+      enabled = !state.running,
+      onChange = Engine::setSummaryPhoneMic,
+  )
 }
+
+private val SummaryLanguages =
+    listOf("Korean", "English", "Japanese", "Mandarin Chinese", "Spanish", "French", "German", "Vietnamese")
 
 @Composable
 private fun ChatGptSection(state: UiState, onSignIn: () -> Unit) {
@@ -592,32 +570,52 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
 private fun DemoMirroringSettings(liveMode: Boolean) {
   val context = LocalContext.current
   val status by DemoPublisher.status.collectAsStateWithLifecycle()
-  var address by remember { mutableStateOf("") }
-  var code by remember { mutableStateOf("") }
-  val enabled = status != "Disabled"
+  var address by remember { mutableStateOf(DemoPublisher.savedAddress(context)) }
+  var editingAddress by remember { mutableStateOf(false) }
+  var addressDraft by remember { mutableStateOf("") }
+  val code by DemoPublisher.pairingCode.collectAsStateWithLifecycle()
+  val enabled = code != null
   SettingSwitch(
       title = "Enable Demo Mirroring",
       subtitle = "Share Gemini Live audio, camera and captions with a paired PC.",
       checked = enabled,
-      enabled = enabled || (liveMode && address.isNotBlank() && code.isNotBlank()),
-      onChange = { if (it) DemoPublisher.start(context, address, code) else DemoPublisher.stop() },
+      enabled = enabled || (liveMode && address.isNotBlank()),
+      onChange = { if (it) DemoPublisher.start(context, address) else DemoPublisher.stop() },
   )
-  OutlinedTextField(
-      value = address,
-      onValueChange = { address = it },
-      label = { Text("Demo Server Address") },
-      placeholder = { Text("192.168.1.20:8765") },
+  OutlinedButton(
+      onClick = {
+        addressDraft = address
+        editingAddress = true
+      },
       enabled = !enabled,
-      singleLine = true,
-  )
-  OutlinedTextField(
-      value = code,
-      onValueChange = { code = it.trim() },
-      label = { Text("Pairing Code") },
-      enabled = !enabled,
-      singleLine = true,
-      visualTransformation = PasswordVisualTransformation(),
-  )
+  ) { Text(if (address.isBlank()) "Enter PC IP address" else "PC IP · $address") }
+  if (editingAddress) {
+    AlertDialog(
+        onDismissRequest = { editingAddress = false },
+        title = { Text("PC IP address") },
+        text = {
+          OutlinedTextField(
+              value = addressDraft,
+              onValueChange = { addressDraft = it },
+              placeholder = { Text("192.168.1.20") },
+              singleLine = true,
+          )
+        },
+        confirmButton = {
+          TextButton(onClick = {
+            address = addressDraft.trim()
+            DemoPublisher.saveAddress(context, address)
+            editingAddress = false
+          }) { Text("Save") }
+        },
+        dismissButton = {
+          TextButton(onClick = { editingAddress = false }) { Text("Cancel") }
+        },
+    )
+  }
+  code?.let {
+    Text("PC pairing code · $it", style = MaterialTheme.typography.titleMedium)
+  }
   Text("Demo connection · $status", style = MaterialTheme.typography.bodySmall)
 }
 

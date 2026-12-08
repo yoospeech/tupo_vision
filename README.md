@@ -65,28 +65,44 @@ That is all. Next time, only step 6.
   wake word makes it ignore everything that does not contain that word.
 - **Live voice mode** is a continuous conversation. The model picks up your language by itself.
   If it keeps cutting itself off, turn off **Interrupt by voice** in Settings.
+- **Listen then summarize:** Under **Live voice**, turn on **Listen first, then summarize**
+  before starting. The app keeps microphone audio in memory for up to one minute. It sends
+  the recording to Gemini Live as one turn after six seconds of quiet following audible input,
+  at the recording limit, or when you tap **Finish and summarize**. Gemini Live returns one
+  spoken summary in **Summary language** for playback through the glasses. The quiet
+  detector measures audio level, so music and environmental noise can keep it listening.
+  Stop cancels the session. The app creates no recording file or archive.
 - **Voice calling:** In Gemini Live, tap **Allow voice calling** and grant Contacts and Phone
   access. With Tupo Vision open, ask it to call a named contact. Check the recipient it reads
   back, then say **place the call** or **전화 걸어**. Tupo Vision ends the assistant session when
   Android takes over the call.
-- **Nearby search:** Tap **Allow location for nearby search**, then ask something like
-  “Find a coffee shop near me.” The app uses the phone's location to identify the area and
-  sends the area name to Gemini for a Google Search. You can also name the area yourself.
+- **Location context:** Tap **Allow location for assistant context** to let the assistant use
+  your phone's approximate area for questions such as “What’s around here?” or “How far is it to
+  Balsan Station from here?” ChatGPT receives location context with each request. Gemini Live
+  starts each connection with location context and can refresh it for questions about where
+  you are now. Gemini can use Google Search for nearby places and routes.
 
 ## Mirror Gemini Live to a Windows demo screen
 
 1. Install Python 3.11 or later on Windows. Run `demo_server\run.bat` from Command Prompt.
-   The launcher creates a local virtual environment and prints a new pairing code each run.
+   The launcher creates a local virtual environment and starts the demo server.
 2. Connect the phone and PC to the same Wi-Fi. Allow Python on the Windows private network
    if prompted. Use `ipconfig` to find the PC's Wi-Fi IPv4 address.
-3. In Chrome on the PC, open `http://localhost:8765`, enter the pairing code, and select
-   **Connect**. Attach the HDMI display and select **Fullscreen**.
-4. In Android, select **Live voice**. Under **Settings**, enter the PC address and port
-   (for example, `192.168.1.20:8765`) and the same pairing code. Turn on **Enable Demo
-   Mirroring**, then start a Gemini conversation with the glasses camera enabled.
+3. In Android, select **Live voice**. Under **Settings**, select **Enter PC IP address**
+   and save the PC's current Wi-Fi IP (for example, `192.168.1.20`). The app uses port
+   8765 by default. Update the saved address if the PC's IP changes. Turn on **Enable Demo
+   Mirroring** to generate a pairing code.
+4. In Chrome on the PC, open `http://localhost:8765`, enter the code shown on Android,
+   and select **Connect**. Attach the HDMI display and select **Fullscreen**. Start a
+   Gemini conversation with the glasses camera enabled.
 5. The viewer starts muted. Use its **Muted** button and volume control to bring up HDMI
    audio. Keep the volume low enough to avoid feeding the room audio back into the glasses.
-   To stop sharing, turn off **Enable Demo Mirroring**.
+   To stop sharing and expire the code, turn off **Enable Demo Mirroring**.
+
+To record the demo on Windows, add the Chrome window as a **Window Capture** source in
+OBS Studio and enable **Capture Audio** for that source. Unmute the demo viewer and check
+that the OBS audio meter moves before selecting **Start Recording**. Turn off OBS desktop
+audio and the PC microphone if Chrome is the only audio source you want in the recording.
 
 The server pairs one Android publisher with one browser per run. It relays SDP with ICE
 candidates, PCM and captions. Video goes directly from Android to Chrome over WebRTC.
@@ -148,6 +164,9 @@ speech on the phone. The real ChatGPT voice mode is not available to other apps 
 - The app has no server and no analytics of its own. Audio, frames and text go straight from your
   phone to the assistant you picked: OpenAI in ChatGPT mode, Google in Gemini Live mode. In
   ChatGPT mode, speech is recognised and synthesised by your phone's own speech services.
+  If you grant location access, the selected assistant receives the approximate administrative
+  area as conversation context. When Android cannot resolve a region, the app sends coordinates
+  rounded to two decimal places.
 - When you enable Demo Mirroring, the phone also shares camera frames, audio and captions
   with the paired PC. The demo server runs on that PC and keeps no media recordings.
 - ChatGPT tokens and the Gemini key are stored on the phone only, encrypted with a key held in

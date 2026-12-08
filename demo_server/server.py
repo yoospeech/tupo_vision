@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+import re
 import secrets
 import ssl
 
@@ -11,8 +12,12 @@ INDEX = Path(__file__).with_name("index.html")
 EVENTS = {"user", "assistant", "speaking", "turn", "interrupted", "ended"}
 
 
-def create_app(code):
+CODE_PATTERN = re.compile(r"[2-9A-HJ-NP-Z]{10}")
+
+
+def create_app():
     peers = {}
+    publisher_code = None
 
     async def index(request):
         return web.FileResponse(INDEX, headers={
@@ -23,10 +28,11 @@ def create_app(code):
         })
 
     async def signal(request):
+        nonlocal publisher_code
         role = request.match_info["role"]
         if role == "publisher":
-            token = request.headers.get("Authorization", "").removeprefix("Bearer ")
-            if not secrets.compare_digest(token.encode(), code.encode()):
+            scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+            if scheme != "Bearer" or not CODE_PATTERN.fullmatch(token):
                 raise web.HTTPUnauthorized()
         elif request.headers.get("Origin") != f"{request.scheme}://{request.host}":
             raise web.HTTPForbidden()
@@ -36,8 +42,11 @@ def create_app(code):
         if role == "viewer":
             try:
                 auth = await ws.receive(timeout=5)
+                if publisher_code is None:
+                    await ws.close(code=4004, message=b"Start mirroring on Android")
+                    return ws
                 if auth.type != WSMsgType.TEXT or not secrets.compare_digest(
-                    auth.data.encode(), code.encode()
+                    auth.data.strip().upper().encode(), publisher_code.encode()
                 ):
                     await ws.close(code=4003, message=b"Pairing rejected")
                     return ws
@@ -50,6 +59,8 @@ def create_app(code):
             await ws.close(code=4009, message=b"Role already connected")
             return ws
         peers[role] = ws
+        if role == "publisher":
+            publisher_code = token
         try:
             other = peers.get(other_role)
             if other is not None:
@@ -85,6 +96,7 @@ def create_app(code):
         finally:
             if peers.get(role) is ws:
                 peers.pop(role)
+                publisher_code = None
                 other = peers.pop(other_role, None)
                 if other is not None:
                     try:
@@ -112,9 +124,15 @@ def main():
     if args.cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(args.cert, args.key)
-    code = secrets.token_urlsafe(18)
-    print(f"Pairing code: {code}", flush=True)
-    web.run_app(create_app(code), host=args.host, port=args.port, ssl_context=context, access_log=None)
+    browser_host = "localhost" if args.host in ("0.0.0.0", "::") else args.host
+    if ":" in browser_host:
+        browser_host = f"[{browser_host}]"
+    if context is None:
+        print(f"Open in Chrome: http://{browser_host}:{args.port}/", flush=True)
+    else:
+        print(f"Open in Chrome: https://<certificate hostname>:{args.port}/", flush=True)
+    print("Start Demo Mirroring on Android, then enter the app's code in Chrome.", flush=True)
+    web.run_app(create_app(), host=args.host, port=args.port, ssl_context=context, access_log=None, print=None)
 
 
 if __name__ == "__main__":

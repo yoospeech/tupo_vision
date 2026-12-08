@@ -46,10 +46,11 @@ internal class GeminiLive(
     private val resumeHandle: String?,
     /** False sends only the fields every Live model accepts, as a fallback when setup is refused. */
     private val fullSetup: Boolean,
-    private val silenceDurationMs: Int?,
     private val tools: LiveTools?,
     /** When false the microphone is silenced while the model speaks, for setups with echo. */
     private val bargeIn: Boolean,
+    private val recordForSummary: ((ByteArray, Int) -> Unit)?,
+    private var summaryPcm: ByteArray?,
     private val inputDevice: AudioDeviceInfo?,
     private val callAudio: Boolean,
     private val frameSource: () -> ByteArray?,
@@ -66,6 +67,7 @@ internal class GeminiLive(
     fun onModelSpeaking(speaking: Boolean)
 
     fun onTurnComplete()
+    fun onSummaryPlaybackComplete()
 
     fun onResumeHandle(handle: String)
 
@@ -86,6 +88,7 @@ internal class GeminiLive(
     private const val VOICE_RATE = 24000
     // 40 ms of 16-bit mono audio per message.
     private const val MIC_CHUNK_BYTES = MIC_RATE / 25 * 2
+    private const val MAX_SOCKET_BACKLOG_BYTES = 128 * 1024L
     // The API takes at most one video frame per second.
     private const val FRAME_INTERVAL_MS = 1000L
     private const val PREVIEW_EVERY = 5
@@ -106,6 +109,8 @@ internal class GeminiLive(
   private val voiceQueue = LinkedBlockingQueue<ByteArray>()
   @Volatile private var track: AudioTrack? = null
   @Volatile private var speaking = false
+  private val summaryMode = summaryPcm != null
+  @Volatile private var summaryTurnComplete = false
   // Bumped on every interruption so the player drops the chunk it is in the middle of.
   @Volatile private var playbackEpoch = 0
 
@@ -115,11 +120,17 @@ internal class GeminiLive(
   private val handledToolCalls = mutableSetOf<String>()
 
   fun start() {
+    if (recordForSummary != null) {
+      threads += thread("gemini-mic") { micLoop() }
+      return
+    }
     val request = Request.Builder().url("$URL?key=$apiKey").build()
     socket = client.newWebSocket(request, listener)
-    threads += thread("gemini-mic") { micLoop() }
     threads += thread("gemini-voice") { voiceLoop() }
-    threads += thread("gemini-video") { videoLoop() }
+    if (!summaryMode) {
+      threads += thread("gemini-mic") { micLoop() }
+      threads += thread("gemini-video") { videoLoop() }
+    }
   }
 
   /** Safe to call from any thread, more than once. No [Events.onClosed] follows a stop. */
@@ -129,6 +140,7 @@ internal class GeminiLive(
     toolScope.cancel()
     closedReported = true
     ready = false
+    summaryPcm = null
     runCatching { socket?.close(1000, "bye") }
     voiceQueue.clear()
     runCatching { track?.pause() }
@@ -209,14 +221,10 @@ internal class GeminiLive(
                 "systemInstruction",
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instructions))),
             )
-    if (silenceDurationMs != null) {
-      setup.put(
-          "realtimeInputConfig",
-          JSONObject().put(
-              "automaticActivityDetection",
-              JSONObject().put("silenceDurationMs", silenceDurationMs),
-          ),
-      )
+    if (summaryMode) {
+      setup.put("realtimeInputConfig", JSONObject()
+          .put("automaticActivityDetection", JSONObject().put("disabled", true)))
+      setup.put("outputAudioTranscription", JSONObject())
     }
     if (fullSetup) {
       if (tools != null) setup.put("tools", LiveTools.declarations())
@@ -238,6 +246,7 @@ internal class GeminiLive(
     if (message.has("setupComplete")) {
       ready = true
       events.onReady()
+      if (summaryMode) threads += thread("gemini-summary") { sendSummaryAudio() }
       return
     }
     val content = message.optJSONObject("serverContent")
@@ -261,6 +270,7 @@ internal class GeminiLive(
         DemoPublisher.event("assistant", said)
       }
       if (content.optBoolean("turnComplete")) {
+        if (summaryMode) summaryTurnComplete = true
         events.onTurnComplete()
         DemoPublisher.event("turn")
       }
@@ -321,6 +331,7 @@ internal class GeminiLive(
         )
     if (minSize <= 0) {
       events.onLog("The microphone does not support 16 kHz")
+      if (recordForSummary != null) reportClosed("The microphone does not support 16 kHz")
       return
     }
     // The call-audio source is the one Android runs echo cancellation on, which is what lets the
@@ -336,6 +347,7 @@ internal class GeminiLive(
     if (record.state != AudioRecord.STATE_INITIALIZED) {
       record.release()
       events.onLog("Could not open the microphone")
+      if (recordForSummary != null) reportClosed("Could not open the microphone")
       return
     }
     var echoCanceler: AcousticEchoCanceler? = null
@@ -352,6 +364,10 @@ internal class GeminiLive(
       record.startRecording()
       val routedTo = record.routedDevice?.productName ?: "unknown"
       events.onLog("Microphone: $routedTo")
+      if (recordForSummary != null) {
+        ready = true
+        events.onReady()
+      }
 
       val chunk = ByteArray(MIC_CHUNK_BYTES)
       val silence = ByteArray(MIC_CHUNK_BYTES)
@@ -361,6 +377,10 @@ internal class GeminiLive(
         if (read < 0) break
         if (read == 0 || !ready) continue
         DemoPublisher.offerAudio(false, chunk, 0, read)
+        if (recordForSummary != null) {
+          recordForSummary.invoke(chunk, read)
+          continue
+        }
         val muted = !bargeIn && speaking
         val payload = Base64.encodeToString(if (muted) silence else chunk, 0, read, Base64.NO_WRAP)
         socket?.send("$head$payload\"}}}")
@@ -370,6 +390,28 @@ internal class GeminiLive(
       runCatching { echoCanceler?.release() }
       runCatching { noiseSuppressor?.release() }
       record.release()
+    }
+  }
+
+  private fun sendSummaryAudio() {
+    val audio = summaryPcm ?: return
+    val connection = socket ?: return
+    try {
+      check(connection.send("""{"realtimeInput":{"activityStart":{}}}"""))
+      val head = "{\"realtimeInput\":{\"audio\":{\"mimeType\":\"audio/pcm;rate=$MIC_RATE\",\"data\":\""
+      for (offset in audio.indices step MIC_CHUNK_BYTES) {
+        while (!stopped && connection.queueSize() >= MAX_SOCKET_BACKLOG_BYTES) Thread.sleep(20)
+        if (stopped) return
+        val size = minOf(MIC_CHUNK_BYTES, audio.size - offset)
+        val payload = Base64.encodeToString(audio, offset, size, Base64.NO_WRAP)
+        check(connection.send("$head$payload\"}}}"))
+      }
+      if (!stopped) check(connection.send("""{"realtimeInput":{"activityEnd":{}}}"""))
+    } catch (_: IllegalStateException) {
+      reportClosed("Could not send the recording")
+      connection.cancel()
+    } finally {
+      summaryPcm = null
     }
   }
 
@@ -384,6 +426,7 @@ internal class GeminiLive(
         )
     if (minSize <= 0) {
       events.onLog("The speaker does not support 24 kHz")
+      if (summaryMode) reportClosed("The speaker does not support 24 kHz")
       return
     }
     val usage =
@@ -410,18 +453,29 @@ internal class GeminiLive(
     if (player.state != AudioTrack.STATE_INITIALIZED) {
       player.release()
       events.onLog("Could not open the speaker")
+      if (summaryMode) reportClosed("Could not open the speaker")
       return
     }
     track = player
     try {
       player.play()
+      var bytesWritten = 0L
+      var lastWriteNs = 0L
       while (!stopped) {
         val chunk = voiceQueue.poll(250, TimeUnit.MILLISECONDS)
         if (chunk == null) {
           if (speaking) {
+            if (summaryMode &&
+                System.nanoTime() - lastWriteNs < TimeUnit.SECONDS.toNanos(2) &&
+                (player.playbackHeadPosition.toLong() and 0xffffffffL) < bytesWritten / 2) continue
             speaking = false
             events.onModelSpeaking(false)
             DemoPublisher.event("speaking", "false")
+          }
+          if (summaryTurnComplete && voiceQueue.isEmpty()) {
+            if (bytesWritten == 0L) reportClosed("Gemini returned no summary audio")
+            else events.onSummaryPlaybackComplete()
+            return
           }
           continue
         }
@@ -436,6 +490,10 @@ internal class GeminiLive(
           val mirrorEpoch = DemoPublisher.assistantEpoch()
           val written = player.write(chunk, offset, chunk.size - offset)
           if (written <= 0) break
+          if (summaryMode) {
+            bytesWritten += written
+            lastWriteNs = System.nanoTime()
+          }
           if (!stopped && epoch == playbackEpoch) {
             DemoPublisher.offerAudio(true, chunk, offset, written, mirrorEpoch)
           }

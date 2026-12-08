@@ -5,9 +5,8 @@ import android.content.Intent
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class LiveTools(context: Context, placeCall: (Intent) -> Boolean) {
+internal class LiveTools(private val context: Context, placeCall: (Intent) -> Boolean) {
   private val dialer = ContactDialer(context, placeCall)
-  private val nearby = NearbyPlaces(context)
 
   fun onSpeech(text: String) = dialer.onSpeech(text)
 
@@ -16,16 +15,19 @@ internal class LiveTools(context: Context, placeCall: (Intent) -> Boolean) {
   suspend fun execute(name: String, args: JSONObject): JSONObject =
       when (name) {
         "contact_dial" -> dialer.handle(args)
-        "find_nearby_places" -> nearby.search(args.optString("query"), args.optBoolean("openNow"))
+        "get_current_location" -> currentPhoneLocation(context)?.let { ToolResult.Success(it) }
+            ?: ToolResult.Failure("Phone location is unavailable. Ask for a starting point if needed.")
         else -> ToolResult.Failure("Unknown tool.")
       }.toJson()
 
   companion object {
     const val INSTRUCTIONS =
         " For an explicit request to call a contact, use contact_dial and follow its confirmation flow. " +
-            "For a request about places near the user, use find_nearby_places before Google Search " +
-            "and include the returned search area. If the user names an area, search that area directly. " +
-            "Use current search results for opening hours and say when they cannot be verified."
+            "Use Google Search for nearby places, station locations, directions and opening hours. " +
+            "Use the phone location as the starting point when the user says 'here'. Use an explicit " +
+            "starting point from the user when supplied. For requests that depend on where the user is " +
+            "right now, refresh the session location with get_current_location. " +
+            "Say when current details cannot be verified."
 
     fun declarations(): JSONArray =
         JSONArray()
@@ -43,15 +45,9 @@ internal class LiveTools(context: Context, placeCall: (Intent) -> Boolean) {
                         .put("token", property("string"))
                         .put("choice", property("integer")),
                 ))
-                .put(declaration(
-                    "find_nearby_places",
-                    "For explicit nearby searches, obtain the user's phone area. Then use Google Search " +
-                        "with that area and the requested place or category. If location is unavailable, ask " +
-                        "for a neighborhood. Verify opening hours with search before claiming a place is open.",
-                    "query", JSONObject()
-                        .put("query", property("string"))
-                        .put("openNow", property("boolean")),
-                ))))
+                .put(JSONObject()
+                    .put("name", "get_current_location")
+                    .put("description", "Refresh the approximate phone location for any request that depends on where the user is."))))
 
     private fun property(type: String) = JSONObject().put("type", type)
 

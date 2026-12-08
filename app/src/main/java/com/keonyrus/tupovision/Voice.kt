@@ -174,22 +174,6 @@ object AudioRouter {
   val isRouted: Boolean
     get() = routed
 
-  /** Uses the phone microphone and loudspeaker in call mode for echo cancellation. */
-  fun enablePhoneCall(context: Context) {
-    if (routed) disable(context)
-    val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    previousMode = audio.mode
-    routed = true
-    runCatching {
-      audio.mode = AudioManager.MODE_IN_COMMUNICATION
-      // Without this, call mode plays through the quiet earpiece.
-      audio.availableCommunicationDevices
-          .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-          ?.let { audio.setCommunicationDevice(it) }
-    }
-    startKeepAlive()
-  }
-
   /** The preferred recording device, or null to use the system route. */
   fun inputDevice(context: Context, preferPhoneMic: Boolean): AudioDeviceInfo? {
     if (!preferPhoneMic && !onHeadset) return null
