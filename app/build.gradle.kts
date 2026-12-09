@@ -1,4 +1,6 @@
+import com.android.build.api.variant.ResValue
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -10,6 +12,22 @@ plugins {
 // repository's Actions secrets. Without it (a fork, a local build) Android's own throwaway debug
 // key signs the build; such a build cannot be installed over the published one.
 val signingKeystore: String? = System.getenv("SIGNING_KEYSTORE_FILE")
+
+val executiveKeyName = "IXI_EXECUTIVE_GEMINI_API_KEY"
+val executiveKey = providers.environmentVariable(executiveKeyName)
+    .filter { it.isNotBlank() }
+    .orElse(providers.fileContents(rootProject.layout.projectDirectory.file("local.properties")).asText.map { contents ->
+      Properties().apply { load(contents.reader()) }.getProperty(executiveKeyName).orEmpty()
+    })
+    .orElse("")
+    .map { value ->
+      val key = value.trim().removeSurrounding("\"").removeSurrounding("'").trim()
+      require(key.matches(Regex("[A-Za-z0-9_.-]*"))) {
+        "$executiveKeyName must contain only letters, digits, periods, underscores, or hyphens. " +
+            "Check the environment variable or the root local.properties file."
+      }
+      ResValue(key)
+    }
 
 android {
   namespace = "com.keonyrus.tupovision"
@@ -43,9 +61,16 @@ android {
 
   buildTypes {
     debug {
+      manifestPlaceholders["executive_launcher_enabled"] = "false"
+      manifestPlaceholders["distribution_label"] = "@string/app_name"
+      resValue("bool", "executive_only", "false")
+      resValue("string", "executive_gemini_key", "")
       if (signingKeystore != null) signingConfig = signingConfigs.getByName("project")
     }
     release {
+      manifestPlaceholders["executive_launcher_enabled"] = "true"
+      manifestPlaceholders["distribution_label"] = "@string/executive_app_name"
+      resValue("bool", "executive_only", "true")
       isMinifyEnabled = false
       signingConfig =
           signingConfigs.getByName(if (signingKeystore != null) "project" else "debug")
@@ -57,6 +82,12 @@ android {
     targetCompatibility = JavaVersion.VERSION_17
   }
   packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+}
+
+androidComponents {
+  onVariants(selector().withBuildType("release")) { variant ->
+    variant.resValues.put(variant.makeResValueKey("string", "executive_gemini_key"), executiveKey)
+  }
 }
 
 kotlin { compilerOptions { jvmTarget = JvmTarget.JVM_17 } }

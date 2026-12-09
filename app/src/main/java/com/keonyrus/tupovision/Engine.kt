@@ -134,6 +134,21 @@ object Engine {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val _state = MutableStateFlow(UiState())
   val state: StateFlow<UiState> = _state.asStateFlow()
+  internal data class AudioLevel(val peak: Float = 0f, val at: Long = 0L)
+  private val microphoneLevel = MutableStateFlow(AudioLevel())
+  private val playbackLevel = MutableStateFlow(AudioLevel())
+  internal fun audioLevel(output: Boolean): StateFlow<AudioLevel> =
+      if (output) playbackLevel else microphoneLevel
+
+  private fun publishAudioLevel(output: Boolean, pcm: ByteArray, offset: Int, size: Int) {
+    var peak = 0
+    for (index in offset until offset + size - 1 step 2) {
+      val sample = (pcm[index + 1].toInt() shl 8) or (pcm[index].toInt() and 0xff)
+      peak = maxOf(peak, kotlin.math.abs(sample))
+    }
+    val meter = if (output) playbackLevel else microphoneLevel
+    meter.value = AudioLevel(peak / 32768f, SystemClock.elapsedRealtime())
+  }
 
   private val logLines = ArrayDeque<String>()
   private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -159,6 +174,7 @@ object Engine {
   private var liveConnectJob: Job? = null
   private var summaryCapture: SummaryRecording? = null
   private var summaryJob: Job? = null
+  private var executivePreviousMode: UiState? = null
   private var errorStreak = 0
   private val history = ArrayDeque<Turn>()
 
@@ -183,7 +199,7 @@ object Engine {
           photoMode = prefs.getBoolean("photo_mode", false),
           wakeWord = prefs.getString("wake_word", "") ?: "",
           language = prefs.getString("language", null) ?: Locale.getDefault().toLanguageTag(),
-          geminiKeySet = SecureStore.get(app, GEMINI_KEY) != null,
+          geminiKeySet = geminiKey() != null,
           geminiModel = prefs.getString("gemini_model", null)
               ?.takeIf { it in GEMINI_MODELS } ?: DEFAULT_GEMINI_MODEL,
           summaryLanguage = prefs.getString("summary_language", null)
@@ -429,7 +445,7 @@ object Engine {
   fun clearGeminiKey() {
     if (_state.value.running && _state.value.liveMode) stop()
     SecureStore.put(app, GEMINI_KEY, null)
-    update { it.copy(geminiKeySet = false) }
+    update { it.copy(geminiKeySet = geminiKey() != null) }
     setLiveMode(false)
     log("Gemini key deleted")
   }
@@ -507,6 +523,25 @@ object Engine {
    * which needs the activity, so the screen passes it in. A start from a gesture has no screen
    * and passes null; camera access must already have been granted then.
    */
+  internal suspend fun checkExecutiveCameraPermission(
+      requestPermission: suspend (Permission) -> PermissionStatus,
+  ): Boolean = cameraPermissionGranted(requestPermission)
+
+  internal fun startExecutive(hearing: Boolean, cameraEnabled: Boolean): Boolean {
+    val previous = _state.value
+    if (previous.running || !previous.permissionsGranted || !previous.geminiKeySet ||
+        !previous.registered || !previous.hasActiveDevice || !wearablesReady) return false
+    executivePreviousMode = previous
+    microphoneLevel.value = AudioLevel()
+    playbackLevel.value = AudioLevel()
+    update {
+      it.copy(liveMode = true, summaryEnabled = hearing, cameraEnabled = cameraEnabled,
+          bargeIn = !hearing, geminiModel = DEFAULT_GEMINI_MODEL)
+    }
+    start(null)
+    return _state.value.running
+  }
+
   fun start(requestPermission: (suspend (Permission) -> PermissionStatus)?) {
     if (_state.value.running) return
     if (_state.value.liveMode && !_state.value.geminiKeySet) {
@@ -536,7 +571,8 @@ object Engine {
       )
     }
     scope.launch {
-      val granted = !_state.value.cameraEnabled || cameraPermissionGranted(requestPermission)
+      val granted = !_state.value.cameraEnabled || executivePreviousMode != null ||
+          cameraPermissionGranted(requestPermission)
       if (!_state.value.running) return@launch
       if (!granted && _state.value.cameraEnabled) {
         if (requestPermission == null) MediaWatch.beep(starting = false)
@@ -611,7 +647,7 @@ object Engine {
 
   private fun summarizeRecording(automatic: Boolean) {
     val recording = summaryCapture ?: return
-    val key = SecureStore.get(app, GEMINI_KEY) ?: return fail("No Gemini API key")
+    val key = geminiKey() ?: return fail("No Gemini API key")
     val pcm = recording.finish(automatic)
     if (pcm == null) {
       fail(if (automatic) "No clear audio before the recording limit" else "No microphone audio recorded yet")
@@ -759,6 +795,8 @@ object Engine {
   }
 
   private fun shutdown() {
+    val previousMode = executivePreviousMode
+    executivePreviousMode = null
     voiceActive = false
     summaryCapture = null
     val pendingSummary = summaryJob
@@ -795,6 +833,11 @@ object Engine {
     update {
       it.copy(
           running = false,
+          liveMode = previousMode?.liveMode ?: it.liveMode,
+          summaryEnabled = previousMode?.summaryEnabled ?: it.summaryEnabled,
+          bargeIn = previousMode?.bargeIn ?: it.bargeIn,
+          cameraEnabled = previousMode?.cameraEnabled ?: it.cameraEnabled,
+          geminiModel = previousMode?.geminiModel ?: it.geminiModel,
           summaryRecording = false,
           summaryInProgress = false,
           phase = Phase.IDLE,
@@ -1116,7 +1159,7 @@ object Engine {
 
   private fun startLive() {
     scope.launch {
-      val key = SecureStore.get(app, GEMINI_KEY)
+      val key = geminiKey()
       if (key == null) {
         fail("No Gemini API key")
         shutdown()
@@ -1188,6 +1231,7 @@ object Engine {
             },
             summaryPcm = summaryPcm,
             inputDevice = AudioRouter.inputDevice(app, preferPhoneMic),
+            audioLevel = if (executivePreviousMode != null) ::publishAudioLevel else null,
             callAudio = AudioRouter.isRouted,
             cameraEnabled = { _state.value.cameraEnabled },
             frameSource = {
@@ -1266,7 +1310,7 @@ object Engine {
     override fun onGoAway() = onMain {
       if (summaryMode) return@onMain
       // The server ends every connection after about ten minutes and says so in advance.
-      val key = SecureStore.get(app, GEMINI_KEY)
+      val key = geminiKey()
       if (key != null) {
         log("Gemini is moving the conversation to a new connection")
         liveAttempt = 0
@@ -1289,7 +1333,7 @@ object Engine {
         shutdown()
         return@onMain
       }
-      val key = SecureStore.get(app, GEMINI_KEY)
+      val key = geminiKey()
       if (key == null) {
         shutdown()
         return@onMain
@@ -1354,6 +1398,10 @@ object Engine {
           "available or the requested detail is unclear, say so. Respond only to speech addressed to you."
 
   // ---- plumbing ----
+
+  private fun geminiKey(): String? =
+      app.getString(R.string.executive_gemini_key).takeIf { it.isNotBlank() }
+          ?: SecureStore.get(app, GEMINI_KEY)
 
   private fun prefs(): SharedPreferences = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 

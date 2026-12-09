@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">IXI-OVERLAP</string>
+    <string name="executive_app_name">ixi-Overlap</string>
     <string name="standby_service_label">IXI-OVERLAP standby</string>
     <string name="conversation_notification_title">IXI-OVERLAP is running</string>
 </resources>

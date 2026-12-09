@@ -52,6 +52,7 @@ internal class GeminiLive(
     private val recordForSummary: ((ByteArray, Int) -> Unit)?,
     private var summaryPcm: ByteArray?,
     private val inputDevice: AudioDeviceInfo?,
+    private val audioLevel: ((Boolean, ByteArray, Int, Int) -> Unit)? = null,
     private val callAudio: Boolean,
     private val frameSource: () -> ByteArray?,
     private val cameraEnabled: () -> Boolean,
@@ -376,6 +377,7 @@ internal class GeminiLive(
         val read = record.read(chunk, 0, chunk.size)
         if (read < 0) break
         if (read == 0 || !ready) continue
+        audioLevel?.invoke(false, chunk, 0, read)
         DemoPublisher.offerAudio(false, chunk, 0, read)
         if (recordForSummary != null) {
           recordForSummary.invoke(chunk, read)
@@ -495,6 +497,7 @@ internal class GeminiLive(
             lastWriteNs = System.nanoTime()
           }
           if (!stopped && epoch == playbackEpoch) {
+            audioLevel?.invoke(true, chunk, offset, written)
             DemoPublisher.offerAudio(true, chunk, offset, written, mirrorEpoch)
           }
           offset += written

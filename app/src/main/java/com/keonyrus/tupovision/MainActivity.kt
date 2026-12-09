@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
@@ -84,10 +85,29 @@ private val OverlapColors = darkColorScheme(
 )
 private val OverlapBackdrop = Brush.verticalGradient(listOf(Color(0xFF291838), Color(0xFF14101E)))
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
+
+  protected open val executive: Boolean
+    get() = resources.getBoolean(R.bool.executive_only)
+  private var executivePermissionResult: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
   private val androidPermissions =
-      registerForActivityResult(RequestMultiplePermissions()) { Engine.refreshEnvironment() }
+      registerForActivityResult(RequestMultiplePermissions()) {
+        Engine.refreshEnvironment()
+        executivePermissionResult?.complete(Unit)
+      }
+
+  private suspend fun requestExecutivePermissions(permissions: Array<String>) {
+    if (permissions.isEmpty() || executivePermissionResult != null) return
+    val result = kotlinx.coroutines.CompletableDeferred<Unit>()
+    executivePermissionResult = result
+    try {
+      androidPermissions.launch(permissions)
+      result.await()
+    } finally {
+      executivePermissionResult = null
+    }
+  }
 
   // Camera access on the glasses is granted in the Meta AI app, which this launcher opens.
   private val permissionMutex = Mutex()
@@ -110,8 +130,22 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    if (executive) {
+      val darkBars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+      enableEdgeToEdge(statusBarStyle = darkBars, navigationBarStyle = darkBars)
+    } else {
+      enableEdgeToEdge()
+    }
     setContent {
+      if (executive) {
+        ExecutiveApp(
+            activity = this,
+            requestPermissions = ::requestExecutivePermissions,
+            requestCamera = ::requestWearablesPermission,
+            installMeta = ::openMetaAiInStore,
+        )
+        return@setContent
+      }
       val state by Engine.state.collectAsStateWithLifecycle()
       MaterialTheme(colorScheme = OverlapColors) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -170,6 +204,10 @@ class MainActivity : ComponentActivity() {
     val clipboard = getSystemService(ClipboardManager::class.java)
     clipboard.setPrimaryClip(ClipData.newPlainText("${getString(R.string.app_name)} log", Engine.logText()))
   }
+}
+
+class ExecutiveActivity : MainActivity() {
+  override val executive = true
 }
 
 @Composable
@@ -445,7 +483,7 @@ private fun SummarySettings(state: UiState) {
   )
 }
 
-private val SummaryLanguages =
+internal val SummaryLanguages =
     listOf("Korean", "English", "Japanese", "Mandarin Chinese", "Spanish", "French", "German", "Vietnamese")
 
 @Composable
