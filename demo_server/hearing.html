@@ -40,7 +40,16 @@ h1 { letter-spacing: -.055em; line-height: 1.05; font-size: clamp(30px, 3vw, 57p
 .badge[data-connected="true"] { color: var(--success) }
 #preview-badge { color: var(--accent) }
 #connection-detail { font-size: clamp(12px, .9vw, 17px); color: var(--text-secondary) }
-.dashboard { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 7fr); gap: clamp(12px, 1.4vw, 28px); min-height: 0 }
+.dashboard {
+  display: grid; min-height: 0;
+  grid-template-columns: minmax(0, var(--pov-width, 30fr)) clamp(12px, 1.4vw, 28px)
+      minmax(0, var(--results-width, 70fr));
+}
+.splitter { display: grid; place-items: center; cursor: col-resize; touch-action: none; user-select: none }
+.splitter::before { content: ""; width: 4px; height: 44px; border-radius: 4px; background: #575a6b }
+.splitter:hover::before, .splitter:focus-visible::before, .splitter.dragging::before { background: var(--accent) }
+.splitter:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px }
+.dashboard:has(.dragging) { cursor: col-resize; user-select: none }
 .panel { border: 1px solid var(--border); background: var(--surface); border-radius: 18px; min-height: 0; min-width: 0 }
 .pov-panel { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: clamp(8px, 1.1vh, 14px); padding: clamp(12px, 1.05vw, 20px) }
 .panel h2 { font-size: clamp(14px, 1.1vw, 22px); letter-spacing: .055em }
@@ -85,6 +94,8 @@ meter::-webkit-meter-optimum-value { background: var(--accent) }
 .controls { flex-wrap: wrap; padding-top: 1px }
 .pairing, .preview-controls, .actions { flex-wrap: wrap }
 .actions { display: flex; align-items: center; gap: 10px }
+.recording-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap }
+#mic-replay { width: min(235px, 70vw); height: 33px }
 button, #code, .controls a {
   border: 1px solid var(--border); background: var(--surface); color: inherit;
   border-radius: 8px; padding: 7px 12px; font: inherit; font-size: clamp(12px, .9vw, 17px);
@@ -100,7 +111,8 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 #volume { width: clamp(55px, 7vw, 125px); accent-color: var(--accent) }
 @media (max-width: 760px) {
   .stage { height: auto; min-height: 100dvh }
-  .dashboard { grid-template-columns: 1fr }
+  .dashboard { grid-template-columns: 1fr; gap: 12px }
+  .splitter { display: none }
   .pov-panel { grid-template-rows: auto 240px auto }
   .results { grid-template-rows: minmax(190px, auto) minmax(140px, auto) }
   .result-body { max-height: 45vh }
@@ -142,7 +154,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
     </div>
   </header>
   <main class="dashboard">
-    <section class="panel pov-panel" aria-labelledby="pov-heading">
+    <section class="panel pov-panel" id="pov-panel" aria-labelledby="pov-heading">
       <header class="pov-header"><h2 id="pov-heading">Glasses POV</h2><span>Ray-Ban Gen 2</span></header>
       <div class="video-area">
         <video id="pov" autoplay muted playsinline aria-label="Glasses POV video"></video>
@@ -154,7 +166,7 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
         </div>
       </div>
       <div class="signals">
-        <div class="level-title"><span class="signal-label">Mic Waveform</span><output id="mic-rms">—</output></div>
+        <div class="level-title"><span class="signal-label">Mic Waveform · 2 s</span><output id="mic-rms">—</output></div>
         <canvas id="waveform" aria-label="Microphone PCM waveform"></canvas>
         <div class="level-row">
           <div class="level-title"><span class="signal-label">Mic level</span><output id="user-db">—</output></div>
@@ -166,6 +178,9 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
         </div>
       </div>
     </section>
+    <div class="splitter" id="pov-splitter" role="separator" tabindex="0" aria-orientation="vertical"
+        aria-label="Glasses POV width" aria-controls="pov-panel" aria-valuemin="20" aria-valuemax="55"
+        aria-valuenow="30" title="Drag to resize · double-click to reset"></div>
     <div class="results">
       <section class="panel result-panel" aria-labelledby="summary-heading">
         <header><h2 id="summary-heading">INTELLIGENT SUMMARY</h2><p class="subtitle">AI 요약 통역</p></header>
@@ -201,6 +216,11 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
       <button type="button" data-preview="understanding">Understanding</button>
       <button type="button" data-preview="result">Result</button>
     </div>
+    <div id="recording-controls" class="recording-controls">
+      <audio id="mic-replay" controls preload="none" aria-label="녹음 다시 듣기" hidden></audio>
+      <button type="button" id="download-mic" hidden>WAV 다운로드</button>
+      <span id="recording-status" class="muted" role="status"></span>
+    </div>
     <div class="actions">
       <button type="button" id="clear" disabled>Clear Results</button>
       <button type="button" id="mute" aria-pressed="true">Muted</button>
@@ -215,6 +235,37 @@ button:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid 
 "use strict";
 const byId = id => document.getElementById(id);
 const video = byId("pov");
+const splitter = byId("pov-splitter");
+const dashboard = splitter.parentElement;
+let povWidth = 30;
+
+function setPovWidth(value) {
+  povWidth = Math.max(20, Math.min(55, Math.round(value)));
+  dashboard.style.setProperty("--pov-width", povWidth + "fr");
+  dashboard.style.setProperty("--results-width", (100 - povWidth) + "fr");
+  splitter.setAttribute("aria-valuenow", String(povWidth));
+}
+
+splitter.onpointerdown = event => {
+  if (event.button !== 0 || !event.isPrimary) return;
+  splitter.setPointerCapture(event.pointerId);
+  splitter.classList.add("dragging");
+};
+splitter.onpointermove = event => {
+  if (!splitter.hasPointerCapture(event.pointerId)) return;
+  const bounds = dashboard.getBoundingClientRect();
+  const handleWidth = splitter.getBoundingClientRect().width;
+  setPovWidth(100 * (event.clientX - bounds.left - handleWidth / 2) / (bounds.width - handleWidth));
+};
+splitter.onlostpointercapture = () => splitter.classList.remove("dragging");
+splitter.ondblclick = () => setPovWidth(30);
+splitter.onkeydown = event => {
+  const value = { ArrowLeft: povWidth - 2, ArrowRight: povWidth + 2, Home: 20, End: 55 }[event.key];
+  if (value === undefined) return;
+  event.preventDefault();
+  setPovWidth(value);
+};
+
 const preview = new URLSearchParams(location.search).get("preview") === "1";
 byId("brand-favicon").href = "data:image/svg+xml," +
     encodeURIComponent(new XMLSerializer().serializeToString(byId("brand-icon")));
@@ -225,10 +276,66 @@ const channels = [
 let socket, peer, audio, gain, retry, pairingCode;
 let lastFrame = -Infinity;
 let connected = false, muted = true, speaking = false, interrupted = false;
-let rawText = "", turnEnded = false, responseGenerated = false, waveform = null;
+let rawText = "", turnEnded = false, responseGenerated = false;
+const MIC_HISTORY_MS = 2000;
+const waveform = new Float32Array(channels[0].rate * MIC_HISTORY_MS / 1000);
+let waveOffset = 0, waveCount = 0;
 let previewScene = "listening";
 const AUDIO_PREROLL = .14;
 const AUDIO_MAX_LEAD = .55;
+const MIC_RECORDING_LIMIT = channels[0].rate * 2 * 60;
+let capture = null, captureLength = 0, captureTimer, micRecordingUrl;
+let canCaptureMic = true;
+
+function startMicRecording() {
+  canCaptureMic = false;
+  capture = new Uint8Array(MIC_RECORDING_LIMIT);
+  captureLength = 0;
+  byId("recording-status").textContent = "마이크 파형 음성 수집 중";
+  captureTimer = setTimeout(finishMicRecording, 60_000);
+}
+
+function finishMicRecording() {
+  if (!capture) return;
+  clearTimeout(captureTimer);
+  const pcm = capture.subarray(0, captureLength);
+  capture = null;
+  if (pcm.length === 0) {
+    byId("recording-status").textContent = "수신된 마이크 음성 없음";
+    return;
+  }
+
+  const rate = channels[0].rate;
+  const header = new ArrayBuffer(44);
+  const view = new DataView(header);
+  for (const [offset, text] of [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]) {
+    [...text].forEach((char, index) => view.setUint8(offset + index, char.charCodeAt(0)));
+  }
+  view.setUint32(4, 36 + pcm.length, true);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  view.setUint32(40, pcm.length, true);
+  const player = byId("mic-replay");
+  player.pause();
+  if (micRecordingUrl) URL.revokeObjectURL(micRecordingUrl);
+  micRecordingUrl = URL.createObjectURL(new Blob([header, pcm], {type: "audio/wav"}));
+  player.src = micRecordingUrl;
+  player.hidden = byId("download-mic").hidden = false;
+  byId("recording-status").textContent = "녹음 " + (pcm.length / (rate * 2)).toFixed(1) + "초";
+}
+
+byId("download-mic").onclick = () => {
+  if (!micRecordingUrl) return;
+  const download = document.createElement("a");
+  download.href = micRecordingUrl;
+  download.download = "ixi-hearing-mic-" + new Date().toISOString().replace(/[:.]/g, "-") + ".wav";
+  download.click();
+};
 
 function connectionStatus(label, detail = "") {
   byId("status").textContent = label;
@@ -269,7 +376,20 @@ function playPcm(data) {
   }
   channel.rms = Math.sqrt(squares / samples.length);
   channel.last = performance.now();
-  if (channel === channels[0]) waveform = samples;
+  if (channel === channels[0]) {
+    if (canCaptureMic) startMicRecording();
+    if (capture) {
+      const length = Math.min(data.byteLength - 1, capture.length - captureLength);
+      capture.set(new Uint8Array(data, 1, length), captureLength);
+      captureLength += length;
+      if (captureLength === capture.length) finishMicRecording();
+    }
+    for (const sample of samples) {
+      waveform[waveOffset] = sample;
+      waveOffset = (waveOffset + 1) % waveform.length;
+    }
+    waveCount = Math.min(waveCount + samples.length, waveform.length);
+  }
 
   if (!audio || audio.state !== "running") return;
   const now = audio.currentTime;
@@ -293,6 +413,7 @@ const QUESTION_CUE = /(?:(?:다음은\s*)?(?:후속\s*질문|추천\s*질문|이
 const ITEM_PREFIX = /^\s*(?:[-–—•]\s*|(?:[1-3１-３][.)、．]|[①②③])\s*|(?:first|second|third|one|two|three|primera|segunda|tercera|첫째|둘째|셋째|첫\s*번째|두\s*번째|세\s*번째|一つ目|二つ目|三つ目|第[一二三]个)[,.:、：\s]+\s*)/iu;
 const QUESTION_END = /[?？؟]$/u;
 const SPOKEN_QUESTION_END = /(?:나요|인가요|까요|습니까|か|吗|嗎|呢)[。.]?$/u;
+const SUMMARY_END = "<end_SUMMARY>";
 
 function questionItems(text, explicit) {
   const block = text.trim();
@@ -310,6 +431,13 @@ function questionItems(text, explicit) {
 }
 
 function splitResponse(text) {
+  const boundary = text.lastIndexOf(SUMMARY_END);
+  if (boundary >= 0) {
+    const summary = text.slice(0, boundary).trim();
+    const questions = questionItems(text.slice(boundary + SUMMARY_END.length), true);
+    if (summary && questions.length) return {summary, questions};
+  }
+
   for (const marker of [...text.matchAll(QUESTION_CUE)].reverse()) {
     const summary = text.slice(0, marker.index).trim();
     if (!summary) continue;
@@ -360,13 +488,15 @@ function renderResults(parseQuestions = turnEnded) {
 }
 
 function resetMedia() {
+  finishMicRecording();
+  canCaptureMic = true;
   connected = false;
   const previous = peer;
   peer = undefined;
   previous?.close();
   video.srcObject = null;
   lastFrame = -Infinity;
-  waveform = null;
+  waveOffset = waveCount = 0;
   for (const channel of channels) {
     stopAudio(channel);
     channel.last = -Infinity;
@@ -459,12 +589,14 @@ function handleText(ws, text) {
       interrupted = true;
       break;
     case "ended":
+      finishMicRecording();
+      canCaptureMic = true;
       for (const channel of channels) {
         stopAudio(channel);
         channel.last = -Infinity;
       }
       lastFrame = -Infinity;
-      waveform = null;
+      waveOffset = waveCount = 0;
       turnEnded = true;
       speaking = interrupted = false;
       renderResults();
@@ -549,7 +681,7 @@ function setText(id, value) {
 
 const canvas = byId("waveform");
 const paint = canvas.getContext("2d");
-function drawWaveform(samples) {
+function drawWaveform(samples, offset = 0, count = samples?.length ?? 0) {
   const width = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
   const height = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
   if (canvas.width !== width || canvas.height !== height) {
@@ -561,9 +693,20 @@ function drawWaveform(samples) {
   paint.lineWidth = Math.max(1, devicePixelRatio);
   paint.beginPath();
   if (samples) {
+    const blank = samples.length - count;
+    const oldest = (offset + samples.length - count) % samples.length;
     for (let x = 0; x < width; x++) {
-      const y = (1 - samples[Math.floor(x * samples.length / width)]) * height / 2;
-      if (x === 0) paint.moveTo(x, y); else paint.lineTo(x, y);
+      const start = Math.max(blank, Math.floor(x * samples.length / width));
+      const end = Math.min(samples.length, Math.ceil((x + 1) * samples.length / width));
+      if (start >= end) continue;
+      let low = 0, high = 0;
+      for (let i = start; i < end; i++) {
+        const value = samples[(oldest + i - blank) % samples.length];
+        low = Math.min(low, value);
+        high = Math.max(high, value);
+      }
+      paint.moveTo(x, (1 - high) * height / 2);
+      paint.lineTo(x, Math.max((1 - low) * height / 2, (1 - high) * height / 2 + 1));
     }
   } else {
     paint.moveTo(0, height / 2);
@@ -593,7 +736,8 @@ function updateDisplay(now) {
     else if (responseGenerated) showActivity("Response Generated", byId("questions").children.length ? "question" : "summarize");
     else showActivity("Connected", "");
   }
-  drawWaveform(micFresh ? waveform : null);
+  const showHistory = connected && now - channels[0].last < MIC_HISTORY_MS;
+  drawWaveform(showHistory ? waveform : null, waveOffset, waveCount);
   setText("mic-rms", micFresh ? "RMS " + channels[0].rms.toFixed(3) : "—");
   for (const channel of channels) {
     const fresh = channel === channels[0] ? micFresh : aiFresh;
@@ -639,6 +783,7 @@ if (preview) {
   byId("status").hidden = true;
   byId("preview-controls").hidden = false;
   byId("join").hidden = true;
+  byId("recording-controls").hidden = true;
   byId("mute").disabled = byId("volume").disabled = true;
   byId("mode-link").href = "/hearing";
   byId("mode-link").textContent = "Live dashboard";

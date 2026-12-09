@@ -1165,7 +1165,10 @@ object Engine {
                     "Give a detailed spoken summary of the entire recording in ${settings.summaryLanguage}. " +
                         "Follow the order of the recording and include all key explanations, numbers, " +
                         "dates, and decisions mentioned in it. " +
-                        "After the summary, suggest exactly three short follow-up questions in the same language. " +
+                        "Immediately after the final summary sentence, emit the literal separator <end_SUMMARY> " +
+                        "exactly once, spelled exactly as shown, regardless of the response language. " +
+                        "After the separator, give exactly three short follow-up questions in the same language, " +
+                        "without an introductory phrase, HTML, or a table. " +
                         "Phrase them as questions the listener could ask aloud. Choose distinct questions " +
                         "that the recording can answer and that add detail beyond the summary. " +
                         "Leave the suggested questions unanswered. " +
